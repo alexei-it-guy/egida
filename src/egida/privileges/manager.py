@@ -41,10 +41,15 @@ class PrivilegeManager:
     It never appears in a command line, result, log, or report.
     """
 
-    def __init__(self, mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
-                 executor: Executor | None = None, target_uid: int | None = None,
-                 *, target_label: str = "target",
-                 password_reader: Callable[[str], str] | None = None) -> None:
+    def __init__(
+        self,
+        mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
+        executor: Executor | None = None,
+        target_uid: int | None = None,
+        *,
+        target_label: str = "target",
+        password_reader: Callable[[str], str] | None = None,
+    ) -> None:
         self.mode = mode
         self.executor = executor or EnvironmentExecutor(LocalExecutor())
         self.target_uid = target_uid
@@ -89,63 +94,93 @@ class PrivilegeManager:
             return False
         return not self.is_root and not self.authorized
 
-    def _set(self, status: AuthorizationStatus,
-             method: AuthorizationMethod = AuthorizationMethod.NONE,
-             detail: str | None = None) -> AuthorizationStatus:
+    def _set(
+        self,
+        status: AuthorizationStatus,
+        method: AuthorizationMethod = AuthorizationMethod.NONE,
+        detail: str | None = None,
+    ) -> AuthorizationStatus:
         self.status, self.method, self.detail = status, method, detail
         return status
 
     def authorize(self, *, prompt: bool = False) -> AuthorizationStatus:
         if self.mode == PrivilegeMode.STANDARD_USER:
-            return self._set(AuthorizationStatus.DENIED,
-                             detail="standard-user mode never elevates")
+            return self._set(AuthorizationStatus.DENIED, detail="standard-user mode never elevates")
         if self.is_root:
             return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.ROOT)
         if self.mode == PrivilegeMode.RESTRICTED_ADMINISTRATOR:
             if self.allowlist_available():
-                return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.ALLOWLIST,
-                                 "only commands in the sudoers allowlist are run")
-            return self._set(AuthorizationStatus.UNAVAILABLE, detail=(
-                "no NOPASSWD sudoers allowlist found; generate one with "
-                "'egida privileges sudoers'"))
+                return self._set(
+                    AuthorizationStatus.AUTHORIZED,
+                    AuthorizationMethod.ALLOWLIST,
+                    "only commands in the sudoers allowlist are run",
+                )
+            return self._set(
+                AuthorizationStatus.UNAVAILABLE,
+                detail=(
+                    "no NOPASSWD sudoers allowlist found; generate one with "
+                    "'egida privileges sudoers'"
+                ),
+            )
         if self.sudo_available():
             return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.NONINTERACTIVE)
         if not prompt:
-            return self._set(AuthorizationStatus.UNAVAILABLE,
-                             detail="sudo requires a password and prompting is disabled")
+            return self._set(
+                AuthorizationStatus.UNAVAILABLE,
+                detail="sudo requires a password and prompting is disabled",
+            )
         return self._authorize_with_password()
 
     def _authorize_with_password(self) -> AuthorizationStatus:
         reader = self._password_reader or getpass.getpass
         try:
-            password = reader(f"EGIDA sudo password for {self.target_label} "
-                              "(kept in memory for this audit only): ")
+            password = reader(
+                f"EGIDA sudo password for {self.target_label} "
+                "(kept in memory for this audit only): "
+            )
         except (KeyboardInterrupt, EOFError):
             return self._set(AuthorizationStatus.CANCELLED, detail="password prompt cancelled")
         if not password:
             return self._set(AuthorizationStatus.CANCELLED, detail="empty password")
-        result = self.executor.run("sudo -S -p '' -v", timeout=SUDO_CHECK_TIMEOUT,
-                                   stdin=f"{password}\n")
+        result = self.executor.run(
+            "sudo -S -p '' -v", timeout=SUDO_CHECK_TIMEOUT, stdin=f"{password}\n"
+        )
         if result.timed_out or result.transport_error or result.return_code != 0:
             del password
             if requires_tty(result.stderr):
-                return self._set(AuthorizationStatus.UNAVAILABLE, detail=(
-                    "sudo requires a TTY (requiretty); add 'Defaults!EGIDA_AUDIT !requiretty' "
-                    "or use the restricted-administrator allowlist"))
+                return self._set(
+                    AuthorizationStatus.UNAVAILABLE,
+                    detail=(
+                        "sudo requires a TTY (requiretty); add 'Defaults!EGIDA_AUDIT !requiretty' "
+                        "or use the restricted-administrator allowlist"
+                    ),
+                )
             if result.timed_out or result.transport_error:
-                return self._set(AuthorizationStatus.DENIED,
-                                 detail="sudo validation did not complete")
-            return self._set(AuthorizationStatus.DENIED, detail=(
-                "sudo rejected the password" if is_refusal(result.stderr)
-                else "sudo validation failed"))
+                return self._set(
+                    AuthorizationStatus.DENIED, detail="sudo validation did not complete"
+                )
+            return self._set(
+                AuthorizationStatus.DENIED,
+                detail=(
+                    "sudo rejected the password"
+                    if is_refusal(result.stderr)
+                    else "sudo validation failed"
+                ),
+            )
         if self.sudo_available():
             del password
-            return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.NONINTERACTIVE,
-                             "sudo ticket reused; password discarded")
+            return self._set(
+                AuthorizationStatus.AUTHORIZED,
+                AuthorizationMethod.NONINTERACTIVE,
+                "sudo ticket reused; password discarded",
+            )
         self._password = password
         del password
-        return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.PASSWORD,
-                         "password held in memory for this audit and sent on stdin")
+        return self._set(
+            AuthorizationStatus.AUTHORIZED,
+            AuthorizationMethod.PASSWORD,
+            "password held in memory for this audit and sent on stdin",
+        )
 
     def _credential(self) -> str | None:
         return self._password

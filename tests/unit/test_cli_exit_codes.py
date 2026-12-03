@@ -13,10 +13,7 @@ def test_audit_local_returns_operational_error_on_non_linux_workstation() -> Non
 def test_load_inventory(tmp_path: Path) -> None:
     inventory = tmp_path / "hosts.yaml"
     inventory.write_text(
-        "targets:\n"
-        "  - user: auditor\n"
-        "    host: web01\n"
-        "    proxy_jump: bastion@jump01:2222\n",
+        "targets:\n  - user: auditor\n    host: web01\n    proxy_jump: bastion@jump01:2222\n",
         encoding="utf-8",
     )
     targets = load_inventory(inventory)

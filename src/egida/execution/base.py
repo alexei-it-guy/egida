@@ -40,13 +40,15 @@ class Executor(ABC):
     remote: bool = False
 
     @abstractmethod
-    def run(self, command: str, *, timeout: float = 10.0,
-            stdin: str | None = None) -> ExecutionResult:
+    def run(
+        self, command: str, *, timeout: float = 10.0, stdin: str | None = None
+    ) -> ExecutionResult:
         """Run one trusted, read-only command; ``stdin`` is sent once and never logged."""
 
 
-def run_with(executor: Executor, command: str, timeout: float,
-             stdin: str | None) -> ExecutionResult:
+def run_with(
+    executor: Executor, command: str, timeout: float, stdin: str | None
+) -> ExecutionResult:
     """Call ``executor.run`` passing ``stdin`` only when there is data to send."""
     if stdin is None:
         return executor.run(command, timeout=timeout)
@@ -60,8 +62,9 @@ class WrappedExecutor(Executor):
         self.host_key_fingerprint = inner.host_key_fingerprint
         self.remote = inner.remote
 
-    def run(self, command: str, *, timeout: float = 10.0,
-            stdin: str | None = None) -> ExecutionResult:
+    def run(
+        self, command: str, *, timeout: float = 10.0, stdin: str | None = None
+    ) -> ExecutionResult:
         return run_with(self.inner, self.command_wrapper(command), timeout, stdin)
 
 

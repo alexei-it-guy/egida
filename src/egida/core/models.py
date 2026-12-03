@@ -101,9 +101,19 @@ class AuditRule(BaseModel):
     check_type: str
     parameters: dict[str, Any] = Field(default_factory=dict)
     expected_values: list[Any] = Field(default_factory=list)
-    operator: Literal["contains", "equals", "not_contains", "not_equals",
-                      "in", "not_in", "regex", "numeric_gt", "numeric_gte",
-                      "numeric_lt", "numeric_lte"] = "contains"
+    operator: Literal[
+        "contains",
+        "equals",
+        "not_contains",
+        "not_equals",
+        "in",
+        "not_in",
+        "regex",
+        "numeric_gt",
+        "numeric_gte",
+        "numeric_lt",
+        "numeric_lte",
+    ] = "contains"
     remediation_recommendation: str = ""
     references: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)

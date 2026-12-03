@@ -35,11 +35,33 @@ DISCOVERY_COMMANDS = {
 }
 
 # Tools whose presence is recorded in the target facts and checked before running handlers.
-KNOWN_TOOLS = frozenset({
-    "apk", "auditctl", "cat", "dnf", "dpkg-query", "getent", "id", "iptables", "journalctl",
-    "netstat", "nft", "rpm", "ss", "sshd", "stat", "sudo", "sysctl", "systemctl",
-    "systemd-detect-virt", "test", "ufw", "uname", "yum",
-})
+KNOWN_TOOLS = frozenset(
+    {
+        "apk",
+        "auditctl",
+        "cat",
+        "dnf",
+        "dpkg-query",
+        "getent",
+        "id",
+        "iptables",
+        "journalctl",
+        "netstat",
+        "nft",
+        "rpm",
+        "ss",
+        "sshd",
+        "stat",
+        "sudo",
+        "sysctl",
+        "systemctl",
+        "systemd-detect-virt",
+        "test",
+        "ufw",
+        "uname",
+        "yum",
+    }
+)
 
 
 def executable_of(command: str) -> str:

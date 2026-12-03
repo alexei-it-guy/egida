@@ -49,8 +49,11 @@ def parse_tool_paths(text: str) -> dict[str, str]:
 
 
 def parse_tool_inventory(text: str) -> list[str]:
-    found = {line.strip() for line in text.splitlines()
-             if line.strip() and not line.rstrip().endswith(":")}
+    found = {
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.rstrip().endswith(":")
+    }
     return sorted(found & KNOWN_TOOLS)
 
 
@@ -83,8 +86,10 @@ def _describe_failure(name: str, result: ExecutionResult) -> str:
 def discover(executor: Executor) -> TargetFacts:
     """Collect facts; failures are recorded, never raised, and never guessed."""
     facts = TargetFacts(host_key_fingerprint=executor.host_key_fingerprint)
-    results = {name: executor.run(command, timeout=DISCOVERY_TIMEOUT)
-               for name, command in DISCOVERY_COMMANDS.items()}
+    results = {
+        name: executor.run(command, timeout=DISCOVERY_TIMEOUT)
+        for name, command in DISCOVERY_COMMANDS.items()
+    }
 
     for name in ("uid", "user", "os_release", "kernel", "tool_inventory"):
         result = results[name]

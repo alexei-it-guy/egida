@@ -3,9 +3,13 @@ import sys
 
 
 def workstation_info() -> dict[str, str]:
-    return {"system": platform.system(), "release": platform.release(),
-            "machine": platform.machine(), "python": sys.version.split()[0],
-            "hostname": platform.node()}
+    return {
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "python": sys.version.split()[0],
+        "hostname": platform.node(),
+    }
 
 
 def linux_identity() -> tuple[str, str]:

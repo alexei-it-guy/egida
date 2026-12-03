@@ -37,10 +37,12 @@ def test_tool_inventory_tolerates_partial_ls_output_with_exit_one() -> None:
         stderr="some directories were not found",
         return_code=1,
     )
-    facts = discover(FakeHost(
-        {DISCOVERY_COMMANDS["tool_inventory"]: inventory},
-        os_release="ID=alpine\nID_LIKE=alpine\n",
-    ))
+    facts = discover(
+        FakeHost(
+            {DISCOVERY_COMMANDS["tool_inventory"]: inventory},
+            os_release="ID=alpine\nID_LIKE=alpine\n",
+        )
+    )
 
     assert facts.tools_probed is True
     assert facts.available_tools == ["apk", "netstat"]
@@ -54,20 +56,24 @@ def test_package_manager_is_derived_from_tools() -> None:
 
 
 def test_rpm_package_manager_is_discovered() -> None:
-    facts = discover(FakeHost(
-        os_release='ID="rocky"\nID_LIKE="rhel centos fedora"\n',
-        tools="/usr/bin:\nrpm\ndnf\n",
-    ))
+    facts = discover(
+        FakeHost(
+            os_release='ID="rocky"\nID_LIKE="rhel centos fedora"\n',
+            tools="/usr/bin:\nrpm\ndnf\n",
+        )
+    )
     assert facts.distribution_id == "rocky"
     assert facts.distribution_like == ["rhel", "centos", "fedora"]
     assert facts.package_manager == "rpm"
 
 
 def test_apk_package_manager_is_discovered() -> None:
-    facts = discover(FakeHost(
-        os_release='ID="alpine"\nID_LIKE="alpine"\n',
-        tools="/usr/bin:\napk\n",
-    ))
+    facts = discover(
+        FakeHost(
+            os_release='ID="alpine"\nID_LIKE="alpine"\n',
+            tools="/usr/bin:\napk\n",
+        )
+    )
 
     assert facts.distribution_id == "alpine"
     assert facts.package_manager == "apk"
@@ -79,8 +85,12 @@ def test_os_release_parsing_handles_quotes_comments_and_id_like() -> None:
 
 
 def test_discovery_failures_are_recorded_not_guessed() -> None:
-    broken = FakeHost({"id -u": ExecutionResult(command="", transport_error="SSH channel error"),
-                       "cat -- /etc/os-release": ExecutionResult(command="", return_code=1)})
+    broken = FakeHost(
+        {
+            "id -u": ExecutionResult(command="", transport_error="SSH channel error"),
+            "cat -- /etc/os-release": ExecutionResult(command="", return_code=1),
+        }
+    )
     facts = discover(broken)
     assert facts.uid is None
     assert facts.distribution_id is None
@@ -89,7 +99,7 @@ def test_discovery_failures_are_recorded_not_guessed() -> None:
 
 
 def test_distribution_matching_uses_id_like() -> None:
-    facts = discover(FakeHost(os_release="ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n"))
+    facts = discover(FakeHost(os_release='ID=linuxmint\nID_LIKE="ubuntu debian"\n'))
     assert facts.matches_distribution(["debian"]) is True
     assert facts.matches_distribution(["rhel"]) is False
     assert facts.matches_distribution([]) is True
@@ -99,8 +109,11 @@ def test_tool_paths_follow_fixed_path_order_not_ls_order() -> None:
     from egida.platform.discovery import parse_tool_paths
 
     listing = "/bin:\ncat\nss\n\n/usr/bin:\ncat\n\n/usr/sbin:\nsysctl\n"
-    assert parse_tool_paths(listing) == {"cat": "/usr/bin/cat", "ss": "/bin/ss",
-                                         "sysctl": "/usr/sbin/sysctl"}
+    assert parse_tool_paths(listing) == {
+        "cat": "/usr/bin/cat",
+        "ss": "/bin/ss",
+        "sysctl": "/usr/sbin/sysctl",
+    }
 
 
 def test_discovery_records_tool_paths() -> None:

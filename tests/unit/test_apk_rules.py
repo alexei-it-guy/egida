@@ -10,9 +10,7 @@ ROOT = Path(__file__).parents[2]
 
 def test_alpine_standard_profile_includes_apk_package_rule() -> None:
     rules = {rule.id: rule for rule in load_rules(ROOT / "data" / "rules")}
-    profile = yaml.safe_load(
-        (ROOT / "profiles" / "standard.yaml").read_text(encoding="utf-8")
-    )
+    profile = yaml.safe_load((ROOT / "profiles" / "standard.yaml").read_text(encoding="utf-8"))
     facts = TargetFacts(distribution_id="alpine", distribution_like=["alpine"])
     rule_id = "ssh.openssh-server-package-installed"
 

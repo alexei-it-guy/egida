@@ -10,8 +10,9 @@ DEBIAN_OS_RELEASE = (
     "ID=debian\n"
 )
 
-DEFAULT_TOOLS = "/usr/bin:\ncat\ngetent\nid\nss\nstat\nsudo\nsystemctl\ntest\nuname\n" \
-                "\n/usr/sbin:\nsysctl\n"
+DEFAULT_TOOLS = (
+    "/usr/bin:\ncat\ngetent\nid\nss\nstat\nsudo\nsystemctl\ntest\nuname\n\n/usr/sbin:\nsysctl\n"
+)
 
 PASSWORD_VALIDATE = "sudo -S -p '' -v"
 
@@ -26,9 +27,15 @@ class FakeHost(Executor):
     remote = True
     host_key_fingerprint = "ssh-ed25519 SHA256:fake"
 
-    def __init__(self, responses: dict[str, ExecutionResult] | None = None, *,
-                 uid: int = 1000, os_release: str = DEBIAN_OS_RELEASE,
-                 tools: str = DEFAULT_TOOLS, sudo_password: str | None = None) -> None:
+    def __init__(
+        self,
+        responses: dict[str, ExecutionResult] | None = None,
+        *,
+        uid: int = 1000,
+        os_release: str = DEBIAN_OS_RELEASE,
+        tools: str = DEFAULT_TOOLS,
+        sudo_password: str | None = None,
+    ) -> None:
         self.commands: list[str] = []
         self.stdins: list[str | None] = []
         self.sudo_password = sudo_password
@@ -44,19 +51,22 @@ class FakeHost(Executor):
             "sudo -n -v": refused("sudo: a password is required"),
             "sudo -n -l": refused("sudo: a password is required"),
         }
-        self.responses[_inventory_command()] = ExecutionResult(command="", stdout=tools,
-                                                               return_code=2)
+        self.responses[_inventory_command()] = ExecutionResult(
+            command="", stdout=tools, return_code=2
+        )
         self.responses.update(responses or {})
 
-    def run(self, command: str, *, timeout: float = 10.0,
-            stdin: str | None = None) -> ExecutionResult:
+    def run(
+        self, command: str, *, timeout: float = 10.0, stdin: str | None = None
+    ) -> ExecutionResult:
         self.commands.append(command)
         self.stdins.append(stdin)
         bare = command.removeprefix(ENVIRONMENT_PREFIX + " ")
         if bare == PASSWORD_VALIDATE or bare.startswith(PASSWORD_PREFIX):
             if self.sudo_password is None or stdin != f"{self.sudo_password}\n":
                 return refused("sudo: 1 incorrect password attempt").model_copy(
-                    update={"command": command})
+                    update={"command": command}
+                )
             if bare == PASSWORD_VALIDATE:
                 return ok("").model_copy(update={"command": command})
             bare = NONINTERACTIVE_PREFIX + bare.removeprefix(PASSWORD_PREFIX)
@@ -64,9 +74,9 @@ class FakeHost(Executor):
         if response is None:
             if bare.startswith(NONINTERACTIVE_PREFIX):
                 return refused("sudo: a password is required").model_copy(
-                    update={"command": command})
-            return ExecutionResult(command=command, return_code=127,
-                                   stderr="command not found")
+                    update={"command": command}
+                )
+            return ExecutionResult(command=command, return_code=127, stderr="command not found")
         return response.model_copy(update={"command": command})
 
 

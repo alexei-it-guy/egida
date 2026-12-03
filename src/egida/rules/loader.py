@@ -6,9 +6,17 @@ import yaml
 
 from egida.core.models import AuditRule
 
-ALLOWED_CHECKS = {"file_exists", "file_permissions", "file_content", "command_output",
-                  "collection", "service_status", "package_installed", "sysctl_value",
-                  "ssh_config"}
+ALLOWED_CHECKS = {
+    "file_exists",
+    "file_permissions",
+    "file_content",
+    "command_output",
+    "collection",
+    "service_status",
+    "package_installed",
+    "sysctl_value",
+    "ssh_config",
+}
 
 
 def load_rules(directory: Path) -> list[AuditRule]:

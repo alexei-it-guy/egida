@@ -65,8 +65,13 @@ class FakeStream:
 
 
 class FakeClient:
-    def __init__(self, connect_error: Exception | None = None, *, code: int = 0,
-                 read_error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        connect_error: Exception | None = None,
+        *,
+        code: int = 0,
+        read_error: Exception | None = None,
+    ) -> None:
         self.connect_error = connect_error
         self.code = code
         self.read_error = read_error
@@ -92,8 +97,11 @@ class FakeClient:
 
     def exec_command(self, command: str, timeout: float) -> tuple[FakeStream, ...]:
         channel = FakeChannel(self.code)
-        self.last = (FakeStream(b"", channel), FakeStream(b"out", channel, self.read_error),
-                     FakeStream(b"", channel))
+        self.last = (
+            FakeStream(b"", channel),
+            FakeStream(b"out", channel, self.read_error),
+            FakeStream(b"", channel),
+        )
         return self.last
 
     def close(self) -> None:
@@ -108,8 +116,9 @@ def known_hosts(tmp_path: Path) -> str:
 
 
 def _executor(known_hosts: str, client: FakeClient, **kwargs: Any) -> SSHExecutor:
-    return SSHExecutor("web01", "auditor", known_hosts=known_hosts,
-                       client_factory=lambda: client, **kwargs)  # type: ignore[arg-type,return-value]
+    return SSHExecutor(
+        "web01", "auditor", known_hosts=known_hosts, client_factory=lambda: client, **kwargs
+    )  # type: ignore[arg-type,return-value]
 
 
 def test_unknown_host_is_rejected_with_clear_error(known_hosts: str) -> None:

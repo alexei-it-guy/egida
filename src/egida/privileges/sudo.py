@@ -14,8 +14,7 @@ _REFUSAL = re.compile(
     r"no tty present)",
     re.IGNORECASE | re.MULTILINE,
 )
-_TTY_REQUIRED = re.compile(r"terminal is required|must have a tty|no tty present",
-                           re.IGNORECASE)
+_TTY_REQUIRED = re.compile(r"terminal is required|must have a tty|no tty present", re.IGNORECASE)
 _NOT_FOUND = re.compile(r"^sudo: .*command not found", re.IGNORECASE | re.MULTILINE)
 
 
@@ -50,8 +49,9 @@ class SudoExecutor(Executor):
         self.host_key_fingerprint = inner.host_key_fingerprint
         self.remote = inner.remote
 
-    def run(self, command: str, *, timeout: float = 10.0,
-            stdin: str | None = None) -> ExecutionResult:
+    def run(
+        self, command: str, *, timeout: float = 10.0, stdin: str | None = None
+    ) -> ExecutionResult:
         secret = self.credential()
         if secret is None:
             return classify(run_with(self.inner, NONINTERACTIVE_PREFIX + command, timeout, stdin))

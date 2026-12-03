@@ -16,12 +16,22 @@ ALIAS = "EGIDA_AUDIT"
 
 # First match in the fixed PATH order on merged-/usr Debian and Ubuntu releases.
 DEFAULT_TOOL_PATHS = {
-    "auditctl": "/usr/sbin/auditctl", "cat": "/usr/bin/cat", "dpkg-query": "/usr/bin/dpkg-query",
-    "getent": "/usr/bin/getent", "iptables": "/usr/sbin/iptables",
-    "journalctl": "/usr/bin/journalctl", "nft": "/usr/sbin/nft", "rpm": "/usr/bin/rpm",
-    "ss": "/usr/bin/ss", "sshd": "/usr/sbin/sshd", "stat": "/usr/bin/stat",
-    "sysctl": "/usr/sbin/sysctl", "systemctl": "/usr/bin/systemctl", "test": "/usr/bin/test",
-    "ufw": "/usr/sbin/ufw", "uname": "/usr/bin/uname",
+    "auditctl": "/usr/sbin/auditctl",
+    "cat": "/usr/bin/cat",
+    "dpkg-query": "/usr/bin/dpkg-query",
+    "getent": "/usr/bin/getent",
+    "iptables": "/usr/sbin/iptables",
+    "journalctl": "/usr/bin/journalctl",
+    "nft": "/usr/sbin/nft",
+    "rpm": "/usr/bin/rpm",
+    "ss": "/usr/bin/ss",
+    "sshd": "/usr/sbin/sshd",
+    "stat": "/usr/bin/stat",
+    "sysctl": "/usr/sbin/sysctl",
+    "systemctl": "/usr/bin/systemctl",
+    "test": "/usr/bin/test",
+    "ufw": "/usr/sbin/ufw",
+    "uname": "/usr/bin/uname",
 }
 
 _USER = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}\$?$")
@@ -52,22 +62,29 @@ def _sudoers_command(command: str, tool_paths: dict[str, str]) -> str:
     return " ".join([path, *(_SUDOERS_SPECIAL.sub(r"\\\1", item) for item in argv[1:])])
 
 
-def render_sudoers(user: str, commands: list[str],
-                   tool_paths: dict[str, str] | None = None, *, source: str = "defaults") -> str:
+def render_sudoers(
+    user: str,
+    commands: list[str],
+    tool_paths: dict[str, str] | None = None,
+    *,
+    source: str = "defaults",
+) -> str:
     if not _USER.match(user):
         raise ValueError(f"invalid user name for sudoers: {user!r}")
     if not commands:
         raise ValueError("the selected rules need no privileged commands")
     entries = [_sudoers_command(command, tool_paths or {}) for command in commands]
     body = ", \\\n    ".join(entries)
-    return "\n".join([
-        f"# EGIDA {__version__} read-only audit allowlist for '{user}'.",
-        f"# Tool paths: {source}. Review every line before installing.",
-        "# Install: sudo visudo -f /etc/sudoers.d/egida-audit",
-        "# Verify:  sudo visudo -cf /etc/sudoers.d/egida-audit",
-        "# Only these exact commands and arguments may run as root without a password.",
-        f"Cmnd_Alias {ALIAS} = {body}",
-        f"Defaults!{ALIAS} !requiretty",
-        f"{user} ALL=(root) NOPASSWD: {ALIAS}",
-        "",
-    ])
+    return "\n".join(
+        [
+            f"# EGIDA {__version__} read-only audit allowlist for '{user}'.",
+            f"# Tool paths: {source}. Review every line before installing.",
+            "# Install: sudo visudo -f /etc/sudoers.d/egida-audit",
+            "# Verify:  sudo visudo -cf /etc/sudoers.d/egida-audit",
+            "# Only these exact commands and arguments may run as root without a password.",
+            f"Cmnd_Alias {ALIAS} = {body}",
+            f"Defaults!{ALIAS} !requiretty",
+            f"{user} ALL=(root) NOPASSWD: {ALIAS}",
+            "",
+        ]
+    )

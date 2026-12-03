@@ -34,8 +34,12 @@ def _commands_for(rule: AuditRule, facts: TargetFacts | None) -> list[str]:
         if key == "firewall":
             return [TRUSTED_COMMANDS[item] for item in FIREWALL_COMMAND_KEYS]
         if key == "listening_ports":
-            if (facts is not None and facts.tools_probed
-                    and not facts.has_tool("ss") and facts.has_tool("netstat")):
+            if (
+                facts is not None
+                and facts.tools_probed
+                and not facts.has_tool("ss")
+                and facts.has_tool("netstat")
+            ):
                 return [TRUSTED_COMMANDS["listening_ports_netstat"]]
         command = TRUSTED_COMMANDS.get(key)
         return [command] if command else []
@@ -124,18 +128,32 @@ def _evidence(rule: AuditRule, output: str) -> str:
         text = "\n".join(lines) if lines else "(no matching lines)"
     elif rule.check_type == "ssh_config":
         key = str(rule.parameters.get("key", "")).lower()
-        lines = [line.strip() for line in text.splitlines()
-                 if line.strip().lstrip("#").strip().lower().split()[:1] == [key]]
+        lines = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip().lstrip("#").strip().lower().split()[:1] == [key]
+        ]
         text = "\n".join(lines) if lines else f"{rule.parameters.get('key')} is not set"
     return sanitize(text)[:MAX_EVIDENCE]
 
 
-def _result(rule: AuditRule, status: ResultStatus, level: PrivilegeLevel, *,
-            evidence: str = "", error: str | None = None,
-            limitation: str | None = None) -> AuditResult:
-    return AuditResult(rule_id=rule.id, status=status, privilege_level=level,
-                       evidence=evidence, error=sanitize(error) if error else None,
-                       limitation=limitation)
+def _result(
+    rule: AuditRule,
+    status: ResultStatus,
+    level: PrivilegeLevel,
+    *,
+    evidence: str = "",
+    error: str | None = None,
+    limitation: str | None = None,
+) -> AuditResult:
+    return AuditResult(
+        rule_id=rule.id,
+        status=status,
+        privilege_level=level,
+        evidence=evidence,
+        error=sanitize(error) if error else None,
+        limitation=limitation,
+    )
 
 
 def _unavailable(rule: AuditRule, level: PrivilegeLevel, reason: str) -> AuditResult:
@@ -153,41 +171,66 @@ def _run_first_available(commands: list[str], executor: Executor) -> ExecutionRe
     return result
 
 
-def evaluate(rule: AuditRule, executor: Executor,
-             privilege_level: PrivilegeLevel = PrivilegeLevel.NONE,
-             facts: TargetFacts | None = None) -> AuditResult:
+def evaluate(
+    rule: AuditRule,
+    executor: Executor,
+    privilege_level: PrivilegeLevel = PrivilegeLevel.NONE,
+    facts: TargetFacts | None = None,
+) -> AuditResult:
     limitation: str | None = None
     if facts is not None:
         supported = facts.matches_distribution(rule.supported_distributions)
         if supported is False:
-            return _result(rule, ResultStatus.NOT_APPLICABLE, privilege_level,
-                           limitation=f"rule does not support {facts.distribution}")
+            return _result(
+                rule,
+                ResultStatus.NOT_APPLICABLE,
+                privilege_level,
+                limitation=f"rule does not support {facts.distribution}",
+            )
         if supported is None:
             limitation = "target distribution could not be identified"
         if rule.check_type == "service_status" and facts.init_system == "other":
-            return _result(rule, ResultStatus.NOT_APPLICABLE, privilege_level,
-                           limitation="service status requires systemd")
+            return _result(
+                rule,
+                ResultStatus.NOT_APPLICABLE,
+                privilege_level,
+                limitation="service status requires systemd",
+            )
 
     commands = _commands_for(rule, facts)
     if not commands:
         if rule.check_type == "collection":
             if rule.parameters.get("command_key"):
-                return _result(rule, ResultStatus.ERROR, privilege_level,
-                               error="no registered read-only collection command")
-            return _result(rule, ResultStatus.ERROR, privilege_level,
-                           error="collection requires command_key or path")
+                return _result(
+                    rule,
+                    ResultStatus.ERROR,
+                    privilege_level,
+                    error="no registered read-only collection command",
+                )
+            return _result(
+                rule,
+                ResultStatus.ERROR,
+                privilege_level,
+                error="collection requires command_key or path",
+            )
         if rule.check_type == "package_installed" and facts is not None:
-            return _result(rule, ResultStatus.NOT_APPLICABLE, privilege_level,
-                           limitation=f"package manager {facts.package_manager} not supported")
-        return _result(rule, ResultStatus.ERROR, privilege_level,
-                       error="no registered read-only handler")
+            return _result(
+                rule,
+                ResultStatus.NOT_APPLICABLE,
+                privilege_level,
+                limitation=f"package manager {facts.package_manager} not supported",
+            )
+        return _result(
+            rule, ResultStatus.ERROR, privilege_level, error="no registered read-only handler"
+        )
 
     if facts is not None:
         present = [command for command in commands if facts.has_tool(executable_of(command))]
         if not present:
             missing = ", ".join(sorted({executable_of(command) for command in commands}))
-            return _unavailable(rule, privilege_level,
-                                f"required tool not available on target: {missing}")
+            return _unavailable(
+                rule, privilege_level, f"required tool not available on target: {missing}"
+            )
         commands = present
 
     result = _run_first_available(commands, executor)
@@ -196,36 +239,71 @@ def evaluate(rule: AuditRule, executor: Executor,
     if result.transport_error:
         return _result(rule, ResultStatus.ERROR, privilege_level, error=result.transport_error)
     if result.privilege_denied:
-        return _result(rule, ResultStatus.NOT_CHECKED, privilege_level,
-                       error=result.stderr.strip().splitlines()[0] if result.stderr.strip()
-                       else "sudo refused the command",
-                       limitation="sudo did not authorize this command")
+        return _result(
+            rule,
+            ResultStatus.NOT_CHECKED,
+            privilege_level,
+            error=result.stderr.strip().splitlines()[0]
+            if result.stderr.strip()
+            else "sudo refused the command",
+            limitation="sudo did not authorize this command",
+        )
     if result.unavailable:
-        return _unavailable(rule, privilege_level,
-                            result.stderr.strip() or "command not available on target")
+        return _unavailable(
+            rule, privilege_level, result.stderr.strip() or "command not available on target"
+        )
     if result.return_code is None:
-        return _result(rule, ResultStatus.ERROR, privilege_level,
-                       error=result.stderr.strip() or "command could not be executed")
+        return _result(
+            rule,
+            ResultStatus.ERROR,
+            privilege_level,
+            error=result.stderr.strip() or "command could not be executed",
+        )
     if result.return_code == EXIT_COMMAND_NOT_EXECUTABLE:
-        return _result(rule, ResultStatus.ERROR, privilege_level,
-                       error="command could not be executed (permission denied)")
+        return _result(
+            rule,
+            ResultStatus.ERROR,
+            privilege_level,
+            error="command could not be executed (permission denied)",
+        )
     if result.return_code != 0 and rule.parameters.get("optional"):
-        return _result(rule, ResultStatus.NOT_APPLICABLE, privilege_level,
-                       evidence=sanitize(result.stderr.strip())[:MAX_EVIDENCE],
-                       limitation=limitation)
+        return _result(
+            rule,
+            ResultStatus.NOT_APPLICABLE,
+            privilege_level,
+            evidence=sanitize(result.stderr.strip())[:MAX_EVIDENCE],
+            limitation=limitation,
+        )
     if rule.check_type == "collection":
         if result.return_code != 0:
-            return _result(rule, ResultStatus.ERROR, privilege_level,
-                           error=(result.stderr.strip()
-                                  or f"collection failed with exit code {result.return_code}"),
-                           limitation=limitation)
-        return _result(rule, ResultStatus.PASS, privilege_level,
-                       evidence=_evidence(rule, result.stdout),
-                       limitation="collection-only; no compliance assertion")
-    status = (ResultStatus.PASS
-              if _matches(rule, result.stdout.strip(), result.return_code)
-              else ResultStatus.FAIL)
+            return _result(
+                rule,
+                ResultStatus.ERROR,
+                privilege_level,
+                error=(
+                    result.stderr.strip()
+                    or f"collection failed with exit code {result.return_code}"
+                ),
+                limitation=limitation,
+            )
+        return _result(
+            rule,
+            ResultStatus.PASS,
+            privilege_level,
+            evidence=_evidence(rule, result.stdout),
+            limitation="collection-only; no compliance assertion",
+        )
+    status = (
+        ResultStatus.PASS
+        if _matches(rule, result.stdout.strip(), result.return_code)
+        else ResultStatus.FAIL
+    )
     if rule.check_type == "ssh_config" and executable_of(result.command) == "sshd":
         limitation = "evaluated against effective sshd configuration"
-    return _result(rule, status, privilege_level, evidence=_evidence(rule, result.stdout),
-                   limitation=limitation)
+    return _result(
+        rule,
+        status,
+        privilege_level,
+        evidence=_evidence(rule, result.stdout),
+        limitation=limitation,
+    )

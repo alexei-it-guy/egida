@@ -44,14 +44,19 @@ app.add_typer(privileges_app, name="privileges")
 
 OUTPUT_FORMATS = {"json", "markdown", "html", "text"}
 
-KnownHostsOption = Annotated[Path, typer.Option(
-    help="known_hosts file used to verify the host key.")]
-TimeoutOption = Annotated[float, typer.Option(min=1, max=300,
-                                              help="Connection timeout in seconds.")]
-NoAgentOption = Annotated[bool, typer.Option("--no-agent",
-                                             help="Do not use keys from the SSH agent.")]
-NonInteractiveOption = Annotated[bool, typer.Option(
-    "--non-interactive", help="Never prompt for a sudo password (for automation).")]
+KnownHostsOption = Annotated[
+    Path, typer.Option(help="known_hosts file used to verify the host key.")
+]
+TimeoutOption = Annotated[
+    float, typer.Option(min=1, max=300, help="Connection timeout in seconds.")
+]
+NoAgentOption = Annotated[
+    bool, typer.Option("--no-agent", help="Do not use keys from the SSH agent.")
+]
+NonInteractiveOption = Annotated[
+    bool,
+    typer.Option("--non-interactive", help="Never prompt for a sudo password (for automation)."),
+]
 
 
 def _project_root() -> Path:
@@ -91,43 +96,76 @@ def system_info() -> None:
 
 
 @audit_app.command("local")
-def audit_local(profile: str = "standard", modules: str | None = None,
-                output: str = "json", report: Path | None = None,
-                privilege_mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
-                authorize: bool = False, non_interactive: NonInteractiveOption = False) -> None:
-    _run_audit(AuditTarget(kind=TargetKind.LOCAL), profile, modules, output, report,
-               privilege_mode, authorize, prompt=authorize and not non_interactive)
+def audit_local(
+    profile: str = "standard",
+    modules: str | None = None,
+    output: str = "json",
+    report: Path | None = None,
+    privilege_mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
+    authorize: bool = False,
+    non_interactive: NonInteractiveOption = False,
+) -> None:
+    _run_audit(
+        AuditTarget(kind=TargetKind.LOCAL),
+        profile,
+        modules,
+        output,
+        report,
+        privilege_mode,
+        authorize,
+        prompt=authorize and not non_interactive,
+    )
 
 
 @audit_app.command("ssh")
 def audit_ssh(
-    target: str, profile: str = "standard",
+    target: str,
+    profile: str = "standard",
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
-    key: Path | None = None, port: int = 22, output: str = "json",
-    report: Path | None = None, modules: str | None = None,
+    key: Path | None = None,
+    port: int = 22,
+    output: str = "json",
+    report: Path | None = None,
+    modules: str | None = None,
     privilege_mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
     authorize: bool = False,
     timeout: TimeoutOption = 10.0,
     no_agent: NoAgentOption = False,
     non_interactive: NonInteractiveOption = False,
-    proxy_jump: Annotated[str | None, typer.Option(
-        help="USER@HOST[:PORT] jump host; both host keys must be in known_hosts.")] = None,
+    proxy_jump: Annotated[
+        str | None,
+        typer.Option(help="USER@HOST[:PORT] jump host; both host keys must be in known_hosts."),
+    ] = None,
 ) -> None:
     audit_target = _ssh_target(target, known_hosts, key, port, timeout)
     audit_target.proxy_jump = proxy_jump
-    _run_audit(audit_target, profile, modules, output, report, privilege_mode, authorize,
-               allow_agent=not no_agent, prompt=authorize and not non_interactive)
+    _run_audit(
+        audit_target,
+        profile,
+        modules,
+        output,
+        report,
+        privilege_mode,
+        authorize,
+        allow_agent=not no_agent,
+        prompt=authorize and not non_interactive,
+    )
 
 
 @audit_app.command("inventory")
 def audit_inventory(
-    inventory: Path, profile: str = "standard",
+    inventory: Path,
+    profile: str = "standard",
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
-    key: Path | None = None, output: str = "json",
-    report: Path | None = None, modules: str | None = None,
+    key: Path | None = None,
+    output: str = "json",
+    report: Path | None = None,
+    modules: str | None = None,
     privilege_mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
-    authorize: bool = False, timeout: TimeoutOption = 10.0,
-    no_agent: NoAgentOption = False, non_interactive: NonInteractiveOption = False,
+    authorize: bool = False,
+    timeout: TimeoutOption = 10.0,
+    no_agent: NoAgentOption = False,
+    non_interactive: NonInteractiveOption = False,
     workers: Annotated[int, typer.Option(min=1, max=32)] = 4,
 ) -> None:
     """Audit multiple SSH targets listed in a YAML inventory."""
@@ -143,15 +181,24 @@ def audit_inventory(
 
     def audit_target(item: InventoryTarget) -> AuditReport:
         target = AuditTarget(
-            kind=TargetKind.SSH, host=item.host, user=item.user, port=item.port,
-            known_hosts=str(known_hosts), key_filename=str(key) if key else None,
-            timeout=timeout, proxy_jump=item.proxy_jump,
+            kind=TargetKind.SSH,
+            host=item.host,
+            user=item.user,
+            port=item.port,
+            known_hosts=str(known_hosts),
+            key_filename=str(key) if key else None,
+            timeout=timeout,
+            proxy_jump=item.proxy_jump,
         )
         executor = _open(target, allow_agent=not no_agent)
         try:
             return run_audit(
-                target, selected, executor, privilege_mode=privilege_mode,
-                authorize=authorize, prompt=authorize and not non_interactive,
+                target,
+                selected,
+                executor,
+                privilege_mode=privilege_mode,
+                authorize=authorize,
+                prompt=authorize and not non_interactive,
             )
         finally:
             if isinstance(executor, SSHExecutor):
@@ -181,14 +228,21 @@ def audit_inventory(
             _print_summary(audit_report)
 
 
-def _ssh_target(target: str, known_hosts: Path, key: Path | None, port: int,
-                timeout: float) -> AuditTarget:
+def _ssh_target(
+    target: str, known_hosts: Path, key: Path | None, port: int, timeout: float
+) -> AuditTarget:
     if "@" not in target:
         raise typer.BadParameter("target must use USER@HOST syntax")
     user, host = target.split("@", 1)
-    return AuditTarget(kind=TargetKind.SSH, host=host, user=user, port=port,
-                       known_hosts=str(known_hosts),
-                       key_filename=str(key) if key else None, timeout=timeout)
+    return AuditTarget(
+        kind=TargetKind.SSH,
+        host=host,
+        user=user,
+        port=port,
+        known_hosts=str(known_hosts),
+        key_filename=str(key) if key else None,
+        timeout=timeout,
+    )
 
 
 def _open(target: AuditTarget, allow_agent: bool) -> Executor:
@@ -198,8 +252,9 @@ def _open(target: AuditTarget, allow_agent: bool) -> Executor:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if executor.host_key_fingerprint:
-        typer.echo(f"Verified host key for {target.host}: {executor.host_key_fingerprint}",
-                   err=True)
+        typer.echo(
+            f"Verified host key for {target.host}: {executor.host_key_fingerprint}", err=True
+        )
     return executor
 
 
@@ -212,17 +267,32 @@ def _select_rules(root: Path, profile: str, modules: str | None) -> list[AuditRu
     return selected
 
 
-def _run_audit(target: AuditTarget, profile: str, modules: str | None, output: str,
-               report_path: Path | None, privilege_mode: PrivilegeMode,
-               authorize: bool, *, allow_agent: bool = True, prompt: bool = False) -> None:
+def _run_audit(
+    target: AuditTarget,
+    profile: str,
+    modules: str | None,
+    output: str,
+    report_path: Path | None,
+    privilege_mode: PrivilegeMode,
+    authorize: bool,
+    *,
+    allow_agent: bool = True,
+    prompt: bool = False,
+) -> None:
     if output not in OUTPUT_FORMATS:
         raise typer.BadParameter("output must be json, markdown, html, or text")
     root = _project_root()
     selected = _select_rules(root, profile, modules)
     executor = _open(target, allow_agent)
     try:
-        report = run_audit(target, selected, executor, privilege_mode=privilege_mode,
-                           authorize=authorize, prompt=prompt)
+        report = run_audit(
+            target,
+            selected,
+            executor,
+            privilege_mode=privilege_mode,
+            authorize=authorize,
+            prompt=prompt,
+        )
     finally:
         if isinstance(executor, SSHExecutor):
             executor.close()
@@ -242,8 +312,11 @@ def _run_audit(target: AuditTarget, profile: str, modules: str | None, output: s
     else:
         _print_summary(report)
         for result in results:
-            detail = f" ({result.error or result.limitation})" if (
-                result.error or result.limitation) else ""
+            detail = (
+                f" ({result.error or result.limitation})"
+                if (result.error or result.limitation)
+                else ""
+            )
             print(f"{result.status}: {result.rule_id}{detail}")
     if any(result.status.value == "ERROR" for result in results):
         raise typer.Exit(code=2)
@@ -258,17 +331,23 @@ def _print_summary(report: AuditReport) -> None:
     facts = report.target_facts
     print(f"Target: {report.target.host}")
     if facts is not None:
-        print(f"System: {report.distribution or 'unknown'} | kernel {facts.kernel or 'unknown'}"
-              f" | user {facts.user or 'unknown'} (uid {facts.uid})")
+        print(
+            f"System: {report.distribution or 'unknown'} | kernel {facts.kernel or 'unknown'}"
+            f" | user {facts.user or 'unknown'} (uid {facts.uid})"
+        )
         for problem in facts.discovery_errors:
             print(f"Discovery: {problem}")
-    print(f"Checks: {len(report.results)} | PASS: {counts.get('PASS', 0)} | "
-          f"FAIL: {counts.get('FAIL', 0)} | WARNING: {counts.get('WARNING', 0)} | "
-          f"ERROR: {counts.get('ERROR', 0)} | "
-          f"NOT_APPLICABLE: {counts.get('NOT_APPLICABLE', 0)} | "
-          f"NOT_CHECKED: {counts.get('NOT_CHECKED', 0)}")
-    print(f"Privilege: {report.privilege_mode} | {report.authorization_status} "
-          f"({report.authorization_method})")
+    print(
+        f"Checks: {len(report.results)} | PASS: {counts.get('PASS', 0)} | "
+        f"FAIL: {counts.get('FAIL', 0)} | WARNING: {counts.get('WARNING', 0)} | "
+        f"ERROR: {counts.get('ERROR', 0)} | "
+        f"NOT_APPLICABLE: {counts.get('NOT_APPLICABLE', 0)} | "
+        f"NOT_CHECKED: {counts.get('NOT_CHECKED', 0)}"
+    )
+    print(
+        f"Privilege: {report.privilege_mode} | {report.authorization_status} "
+        f"({report.authorization_method})"
+    )
     if report.authorization_detail:
         print(f"Authorization: {report.authorization_detail}")
     if report.pending_rules:
@@ -279,6 +358,7 @@ def _rules_for_profile(rules: list[AuditRule], profile_path: Path) -> list[Audit
     if not profile_path.is_file():
         raise typer.BadParameter(f"unknown profile: {profile_path.stem}")
     import yaml
+
     configured = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
     ids = set(configured.get("rules", []))
     return [rule for rule in rules if rule.id in ids]
@@ -302,18 +382,26 @@ def rules_show(rule_id: str) -> None:
 
 @privileges_app.command("sudoers")
 def privileges_sudoers(
-    user: Annotated[str | None, typer.Option(
-        help="Audit account on the target; defaults to the --ssh user.")] = None,
-    profile: str = "standard", modules: str | None = None,
-    ssh: Annotated[str | None, typer.Option(
-        help="USER@HOST to read real tool paths from (read-only discovery).")] = None,
+    user: Annotated[
+        str | None, typer.Option(help="Audit account on the target; defaults to the --ssh user.")
+    ] = None,
+    profile: str = "standard",
+    modules: str | None = None,
+    ssh: Annotated[
+        str | None,
+        typer.Option(help="USER@HOST to read real tool paths from (read-only discovery)."),
+    ] = None,
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
-    key: Path | None = None, port: int = 22, timeout: TimeoutOption = 10.0,
+    key: Path | None = None,
+    port: int = 22,
+    timeout: TimeoutOption = 10.0,
     no_agent: NoAgentOption = False,
-    proxy_jump: Annotated[str | None, typer.Option(
-        help="USER@HOST[:PORT] jump host for --ssh discovery.")] = None,
-    output: Annotated[Path | None, typer.Option(
-        help="Write the allowlist to this file instead of stdout.")] = None,
+    proxy_jump: Annotated[
+        str | None, typer.Option(help="USER@HOST[:PORT] jump host for --ssh discovery.")
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option(help="Write the allowlist to this file instead of stdout.")
+    ] = None,
 ) -> None:
     """Print a sudoers allowlist with the exact privileged commands of a profile."""
     root = _project_root()
@@ -334,8 +422,12 @@ def privileges_sudoers(
     if not user:
         raise typer.BadParameter("--user is required unless --ssh is given")
     try:
-        text = render_sudoers(user, privileged_commands(selected, facts),
-                              facts.tool_paths if facts else None, source=source)
+        text = render_sudoers(
+            user,
+            privileged_commands(selected, facts),
+            facts.tool_paths if facts else None,
+            source=source,
+        )
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
