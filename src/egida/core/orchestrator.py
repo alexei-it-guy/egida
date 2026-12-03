@@ -19,11 +19,11 @@ from egida.platform.discovery import discover
 from egida.privileges.manager import PrivilegeManager
 
 
-def connect(target: AuditTarget, *, allow_agent: bool = True) -> Executor:
+async def connect(target: AuditTarget, *, allow_agent: bool = True) -> Executor:
     """Open the executor for a target; raises EgidaError subclasses on failure."""
     if target.kind == TargetKind.LOCAL:
         return LocalExecutor()
-    return SSHExecutor(
+    return await SSHExecutor.connect(
         host=target.host,
         user=target.user or "",
         port=target.port,
@@ -35,7 +35,7 @@ def connect(target: AuditTarget, *, allow_agent: bool = True) -> Executor:
     )
 
 
-def run_audit(
+async def run_audit(
     target: AuditTarget,
     rules: list[AuditRule],
     executor: Executor,
@@ -46,12 +46,12 @@ def run_audit(
 ) -> AuditReport:
     started = datetime.now(UTC)
     environment = EnvironmentExecutor(executor)
-    facts = discover(environment)
+    facts = await discover(environment)
     manager = PrivilegeManager(
         privilege_mode, executor=environment, target_uid=facts.uid, target_label=_label(target)
     )
     try:
-        scheduled = AuditScheduler().run(
+        scheduled = await AuditScheduler().run(
             rules, environment, manager, authorize=authorize, prompt=prompt, facts=facts
         )
         method = "root" if manager.is_root else manager.method.value

@@ -16,7 +16,7 @@ class OneShot(Executor):
         self.return_code = return_code
         self.commands: list[str] = []
 
-    def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
+    async def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
         self.commands.append(command)
         return ExecutionResult(command=command, stdout=self.stdout, return_code=self.return_code)
 
@@ -55,7 +55,7 @@ def test_fedora_standard_profile_selects_rpm_controls() -> None:
     )
 
 
-def test_rpm_audit_package_rule_uses_rpm_query() -> None:
+async def test_rpm_audit_package_rule_uses_rpm_query() -> None:
     rule = _rules_by_id()["logging.audit-package-installed"]
     executor = OneShot("audit-4.0-1.fc43.x86_64\n")
     facts = TargetFacts(
@@ -65,13 +65,13 @@ def test_rpm_audit_package_rule_uses_rpm_query() -> None:
         available_tools=["rpm"],
     )
 
-    result = evaluate(rule, executor, facts=facts)
+    result = await evaluate(rule, executor, facts=facts)
 
     assert result.status == ResultStatus.PASS
     assert executor.commands == ["rpm -q -- audit"]
 
 
-def test_firewalld_rule_checks_service_status() -> None:
+async def test_firewalld_rule_checks_service_status() -> None:
     rule = _rules_by_id()["network.firewalld-active"]
     executor = OneShot("active\n")
     facts = TargetFacts(
@@ -81,24 +81,24 @@ def test_firewalld_rule_checks_service_status() -> None:
         available_tools=["systemctl"],
     )
 
-    result = evaluate(rule, executor, facts=facts)
+    result = await evaluate(rule, executor, facts=facts)
 
     assert result.status == ResultStatus.PASS
     assert executor.commands == ["systemctl is-active firewalld"]
 
 
-def test_fedora_shadow_metadata_accepts_mode_without_permissions() -> None:
+async def test_fedora_shadow_metadata_accepts_mode_without_permissions() -> None:
     rule = _rules_by_id()["filesystem.shadow-metadata"]
     executor = OneShot("0\n")
     facts = TargetFacts(distribution_id="fedora", tools_probed=True, available_tools=["stat"])
 
-    result = evaluate(rule, executor, facts=facts)
+    result = await evaluate(rule, executor, facts=facts)
 
     assert result.status == ResultStatus.PASS
     assert executor.commands == ["stat -c %a -- /etc/shadow"]
 
 
-def test_service_status_is_not_applicable_without_systemd() -> None:
+async def test_service_status_is_not_applicable_without_systemd() -> None:
     rule = _rules_by_id()["network.firewalld-active"]
     executor = OneShot("active\n")
     facts = TargetFacts(
@@ -108,7 +108,7 @@ def test_service_status_is_not_applicable_without_systemd() -> None:
         available_tools=["systemctl"],
     )
 
-    result = evaluate(rule, executor, facts=facts)
+    result = await evaluate(rule, executor, facts=facts)
 
     assert result.status == ResultStatus.NOT_APPLICABLE
     assert result.limitation == "service status requires systemd"

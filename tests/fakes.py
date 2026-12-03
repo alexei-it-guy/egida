@@ -1,5 +1,7 @@
 """Test doubles that emulate a remote Linux host behind the Executor interface."""
 
+from collections.abc import Awaitable, Callable
+
 from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult, Executor
 from egida.privileges.sudo import NONINTERACTIVE_PREFIX, PASSWORD_PREFIX
 
@@ -56,7 +58,7 @@ class FakeHost(Executor):
         )
         self.responses.update(responses or {})
 
-    def run(
+    async def run(
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
         self.commands.append(command)
@@ -92,3 +94,12 @@ def _inventory_command() -> str:
     from egida.execution.command import DISCOVERY_COMMANDS
 
     return DISCOVERY_COMMANDS["tool_inventory"]
+
+
+def returns[T](value: Callable[[], T]) -> Callable[[], Awaitable[T]]:
+    """Wrap a plain callable as a coroutine function, for monkeypatching async methods."""
+
+    async def wrapper() -> T:
+        return value()
+
+    return wrapper

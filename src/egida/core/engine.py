@@ -162,16 +162,16 @@ def _unavailable(rule: AuditRule, level: PrivilegeLevel, reason: str) -> AuditRe
     return _result(rule, ResultStatus.ERROR, level, error=reason)
 
 
-def _run_first_available(commands: list[str], executor: Executor) -> ExecutionResult:
-    result = executor.run(commands[0])
+async def _run_first_available(commands: list[str], executor: Executor) -> ExecutionResult:
+    result = await executor.run(commands[0])
     for command in commands[1:]:
         if result.return_code == 0:
             break
-        result = executor.run(command)
+        result = await executor.run(command)
     return result
 
 
-def evaluate(
+async def evaluate(
     rule: AuditRule,
     executor: Executor,
     privilege_level: PrivilegeLevel = PrivilegeLevel.NONE,
@@ -233,7 +233,7 @@ def evaluate(
             )
         commands = present
 
-    result = _run_first_available(commands, executor)
+    result = await _run_first_available(commands, executor)
     if result.timed_out:
         return _result(rule, ResultStatus.ERROR, privilege_level, error="timed out")
     if result.transport_error:

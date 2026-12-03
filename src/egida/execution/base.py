@@ -1,5 +1,6 @@
+import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterable
 
 from pydantic import BaseModel
 
@@ -40,19 +41,27 @@ class Executor(ABC):
     remote: bool = False
 
     @abstractmethod
-    def run(
+    async def run(
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
-        """Run one trusted, read-only command; ``stdin`` is sent once and never logged."""
+        """Run one trusted command; ``stdin`` is sent once and never logged.
+
+        Executors are asynchronous so one SSH connection can carry several channels at
+        once and so the TUI event loop is never blocked.
+        """
+
+    async def close(self) -> None:
+        """Release the connection, if any. Safe to call more than once."""
+        return None
 
 
-def run_with(
+async def run_with(
     executor: Executor, command: str, timeout: float, stdin: str | None
 ) -> ExecutionResult:
     """Call ``executor.run`` passing ``stdin`` only when there is data to send."""
     if stdin is None:
-        return executor.run(command, timeout=timeout)
-    return executor.run(command, timeout=timeout, stdin=stdin)
+        return await executor.run(command, timeout=timeout)
+    return await executor.run(command, timeout=timeout, stdin=stdin)
 
 
 class WrappedExecutor(Executor):
@@ -62,10 +71,30 @@ class WrappedExecutor(Executor):
         self.host_key_fingerprint = inner.host_key_fingerprint
         self.remote = inner.remote
 
-    def run(
+    async def run(
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
-        return run_with(self.inner, self.command_wrapper(command), timeout, stdin)
+        return await run_with(self.inner, self.command_wrapper(command), timeout, stdin)
+
+    async def close(self) -> None:
+        await self.inner.close()
+
+
+#: OpenSSH allows 10 sessions per connection by default (MaxSessions); stay well below it.
+MAX_PARALLEL_COMMANDS = 4
+
+
+async def gather_limited[T](
+    coroutines: Iterable[Awaitable[T]], limit: int = MAX_PARALLEL_COMMANDS
+) -> list[T]:
+    """Await coroutines concurrently, at most ``limit`` at a time, keeping their order."""
+    semaphore = asyncio.Semaphore(max(1, limit))
+
+    async def bounded(item: Awaitable[T]) -> T:
+        async with semaphore:
+            return await item
+
+    return list(await asyncio.gather(*(bounded(item) for item in coroutines)))
 
 
 def with_environment(command: str) -> str:

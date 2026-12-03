@@ -7,11 +7,11 @@ class FakeExecutor(Executor):
     def __init__(self, result: ExecutionResult) -> None:
         self.result = result
 
-    def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
+    async def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
         return self.result.model_copy(update={"command": command})
 
 
-def test_aslr_rule_passes_from_trusted_command() -> None:
+async def test_aslr_rule_passes_from_trusted_command() -> None:
     rule = AuditRule(
         id="kernel.aslr",
         title="ASLR",
@@ -23,11 +23,13 @@ def test_aslr_rule_passes_from_trusted_command() -> None:
         expected_values=["2"],
         remediation_recommendation="review",
     )
-    result = evaluate(rule, FakeExecutor(ExecutionResult(command="", stdout="2\n", return_code=0)))
+    result = await evaluate(
+        rule, FakeExecutor(ExecutionResult(command="", stdout="2\n", return_code=0))
+    )
     assert result.status == ResultStatus.PASS
 
 
-def test_unknown_command_key_is_error() -> None:
+async def test_unknown_command_key_is_error() -> None:
     rule = AuditRule(
         id="kernel.unknown",
         title="x",
@@ -38,11 +40,11 @@ def test_unknown_command_key_is_error() -> None:
         parameters={"command_key": "not-registered"},
         remediation_recommendation="review",
     )
-    result = evaluate(rule, FakeExecutor(ExecutionResult(command="")))
+    result = await evaluate(rule, FakeExecutor(ExecutionResult(command="")))
     assert result.status == ResultStatus.ERROR
 
 
-def test_optional_missing_capability_is_not_applicable() -> None:
+async def test_optional_missing_capability_is_not_applicable() -> None:
     rule = AuditRule(
         id="ssh.optional",
         title="x",
@@ -53,13 +55,13 @@ def test_optional_missing_capability_is_not_applicable() -> None:
         parameters={"key": "PermitRootLogin", "optional": True},
         remediation_recommendation="review",
     )
-    result = evaluate(
+    result = await evaluate(
         rule, FakeExecutor(ExecutionResult(command="", return_code=1, stderr="missing"))
     )
     assert result.status == ResultStatus.NOT_APPLICABLE
 
 
-def test_typed_numeric_operator_passes() -> None:
+async def test_typed_numeric_operator_passes() -> None:
     rule = AuditRule(
         id="kernel.swappiness",
         title="Swappiness",
@@ -72,14 +74,14 @@ def test_typed_numeric_operator_passes() -> None:
         operator="numeric_gte",
         remediation_recommendation="review",
     )
-    result = evaluate(
+    result = await evaluate(
         rule,
         FakeExecutor(ExecutionResult(command="", stdout="10\n", return_code=0)),
     )
     assert result.status == ResultStatus.PASS
 
 
-def test_typed_equals_does_not_accept_substring() -> None:
+async def test_typed_equals_does_not_accept_substring() -> None:
     rule = AuditRule(
         id="ssh.password-auth",
         title="Password auth",
@@ -92,7 +94,7 @@ def test_typed_equals_does_not_accept_substring() -> None:
         operator="equals",
         remediation_recommendation="review",
     )
-    result = evaluate(
+    result = await evaluate(
         rule,
         FakeExecutor(
             ExecutionResult(command="", stdout="PasswordAuthentication=yes\n", return_code=0)
@@ -101,7 +103,7 @@ def test_typed_equals_does_not_accept_substring() -> None:
     assert result.status == ResultStatus.FAIL
 
 
-def test_collection_rule_records_evidence_without_assertion() -> None:
+async def test_collection_rule_records_evidence_without_assertion() -> None:
     rule = AuditRule(
         id="system.inventory",
         title="Inventory",
@@ -112,7 +114,7 @@ def test_collection_rule_records_evidence_without_assertion() -> None:
         parameters={"command_key": "passwd_database"},
         remediation_recommendation="review",
     )
-    result = evaluate(
+    result = await evaluate(
         rule,
         FakeExecutor(
             ExecutionResult(command="", stdout="root:x:0:0:root:/root:/bin/bash\n", return_code=0)

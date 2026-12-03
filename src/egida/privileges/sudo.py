@@ -49,10 +49,17 @@ class SudoExecutor(Executor):
         self.host_key_fingerprint = inner.host_key_fingerprint
         self.remote = inner.remote
 
-    def run(
+    async def run(
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
         secret = self.credential()
         if secret is None:
-            return classify(run_with(self.inner, NONINTERACTIVE_PREFIX + command, timeout, stdin))
-        return classify(run_with(self.inner, PASSWORD_PREFIX + command, timeout, f"{secret}\n"))
+            return classify(
+                await run_with(self.inner, NONINTERACTIVE_PREFIX + command, timeout, stdin)
+            )
+        return classify(
+            await run_with(self.inner, PASSWORD_PREFIX + command, timeout, f"{secret}\n")
+        )
+
+    async def close(self) -> None:
+        await self.inner.close()

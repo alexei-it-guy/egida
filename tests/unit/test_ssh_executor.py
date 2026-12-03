@@ -1,111 +1,69 @@
+"""SSHExecutor tests: error mapping with a fake connector, protocol behaviour with a real
+in-process AsyncSSH server (no network access needed)."""
+
+import warnings
 from pathlib import Path
 from typing import Any
 
-import paramiko
 import pytest
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    import asyncssh
 
 from egida.core.exceptions import HostKeyValidationError, TargetConnectionError
 from egida.execution.ssh import SSHExecutor, parse_proxy_jump
 
 
 class FakeKey:
-    def asbytes(self) -> bytes:
-        return b"host-key"
-
-    def get_name(self) -> str:
+    def get_algorithm(self) -> str:
         return "ssh-ed25519"
 
+    def get_fingerprint(self, _hash: str) -> str:
+        return "SHA256:fake"
 
-class FakeTransport:
-    keepalive: int | None = None
 
-    def set_keepalive(self, seconds: int) -> None:
-        self.keepalive = seconds
+class FakeCompleted:
+    def __init__(self, stdout: str = "out", stderr: str = "", exit_status: int | None = 0) -> None:
+        self.stdout = stdout
+        self.stderr = stderr
+        self.exit_status = exit_status
 
-    def get_remote_server_key(self) -> FakeKey:
+
+class FakeConnection:
+    def __init__(self, *, completed: FakeCompleted | None = None, error: Exception | None = None):
+        self.completed = completed or FakeCompleted()
+        self.error = error
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.closed = False
+
+    def get_server_host_key(self) -> FakeKey:
         return FakeKey()
 
-
-class FakeChannel:
-    def __init__(self, code: int) -> None:
-        self.code = code
-        self.closed = False
-        self.write_shutdown = False
-
-    def shutdown_write(self) -> None:
-        self.write_shutdown = True
-
-    def recv_exit_status(self) -> int:
-        return self.code
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class FakeStream:
-    def __init__(self, data: bytes, channel: FakeChannel, error: Exception | None = None) -> None:
-        self.data = data
-        self.channel = channel
-        self.error = error
-        self.written = ""
-
-    def write(self, data: str) -> None:
-        self.written += data
-
-    def flush(self) -> None:
-        pass
-
-    def read(self) -> bytes:
+    async def run(self, command: str, **kwargs: Any) -> FakeCompleted:
+        self.calls.append((command, kwargs))
         if self.error:
             raise self.error
-        return self.data
-
-    def close(self) -> None:
-        pass
-
-
-class FakeClient:
-    def __init__(
-        self,
-        connect_error: Exception | None = None,
-        *,
-        code: int = 0,
-        read_error: Exception | None = None,
-    ) -> None:
-        self.connect_error = connect_error
-        self.code = code
-        self.read_error = read_error
-        self.connect_kwargs: dict[str, Any] = {}
-        self.transport = FakeTransport()
-        self.closed = False
-        self.policy: object = None
-        self.last: tuple[FakeStream, ...] = ()
-
-    def load_host_keys(self, _path: str) -> None:
-        pass
-
-    def set_missing_host_key_policy(self, policy: object) -> None:
-        self.policy = policy
-
-    def connect(self, **kwargs: Any) -> None:
-        self.connect_kwargs = kwargs
-        if self.connect_error:
-            raise self.connect_error
-
-    def get_transport(self) -> FakeTransport:
-        return self.transport
-
-    def exec_command(self, command: str, timeout: float) -> tuple[FakeStream, ...]:
-        channel = FakeChannel(self.code)
-        self.last = (
-            FakeStream(b"", channel),
-            FakeStream(b"out", channel, self.read_error),
-            FakeStream(b"", channel),
-        )
-        return self.last
+        return self.completed
 
     def close(self) -> None:
         self.closed = True
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+class FakeConnector:
+    def __init__(self, *results: FakeConnection | Exception) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def __call__(self, host: str, **options: Any) -> FakeConnection:
+        self.calls.append((host, options))
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 @pytest.fixture
@@ -115,88 +73,112 @@ def known_hosts(tmp_path: Path) -> str:
     return str(path)
 
 
-def _executor(known_hosts: str, client: FakeClient, **kwargs: Any) -> SSHExecutor:
-    return SSHExecutor(
-        "web01", "auditor", known_hosts=known_hosts, client_factory=lambda: client, **kwargs
-    )  # type: ignore[arg-type,return-value]
+async def _executor(known_hosts: str, connector: FakeConnector, **kwargs: Any) -> SSHExecutor:
+    return await SSHExecutor.connect(
+        "web01", "auditor", known_hosts=known_hosts, connector=connector, **kwargs
+    )
 
 
-def test_unknown_host_is_rejected_with_clear_error(known_hosts: str) -> None:
-    client = FakeClient(paramiko.SSHException("Server 'web01' not found in known_hosts"))
-    with pytest.raises(HostKeyValidationError, match="not in known_hosts"):
-        _executor(known_hosts, client)
-    assert client.closed
+async def test_unknown_or_changed_host_key_is_rejected(known_hosts: str) -> None:
+    connector = FakeConnector(asyncssh.HostKeyNotVerifiable("Host key is not trusted"))
+    with pytest.raises(HostKeyValidationError, match="unknown or does not match"):
+        await _executor(known_hosts, connector)
 
 
-def test_changed_host_key_is_rejected(known_hosts: str) -> None:
-    error = paramiko.BadHostKeyException("web01", FakeKey(), FakeKey())  # type: ignore[arg-type]
-    with pytest.raises(HostKeyValidationError, match="does not match"):
-        _executor(known_hosts, FakeClient(error))
-
-
-def test_authentication_failure_is_connection_error(known_hosts: str) -> None:
+async def test_authentication_failure_is_connection_error(known_hosts: str) -> None:
+    connector = FakeConnector(asyncssh.PermissionDenied("denied"))
     with pytest.raises(TargetConnectionError, match="authentication"):
-        _executor(known_hosts, FakeClient(paramiko.AuthenticationException("denied")))
+        await _executor(known_hosts, connector)
 
 
-def test_network_failure_is_connection_error(known_hosts: str) -> None:
+async def test_network_failure_is_connection_error(known_hosts: str) -> None:
     with pytest.raises(TargetConnectionError, match="could not connect"):
-        _executor(known_hosts, FakeClient(OSError("unreachable")))
+        await _executor(known_hosts, FakeConnector(OSError("unreachable")))
 
 
-def test_connection_uses_reject_policy_keepalive_and_fingerprint(known_hosts: str) -> None:
-    client = FakeClient()
-    executor = _executor(known_hosts, client, allow_agent=False)
-    assert isinstance(client.policy, paramiko.RejectPolicy)
-    assert client.connect_kwargs["allow_agent"] is False
-    assert client.transport.keepalive == 30
-    assert executor.host_key_fingerprint is not None
-    assert executor.host_key_fingerprint.startswith("ssh-ed25519 SHA256:")
+async def test_timeout_is_connection_error(known_hosts: str) -> None:
+    with pytest.raises(TargetConnectionError, match="timed out"):
+        await _executor(known_hosts, FakeConnector(TimeoutError()))
 
 
-def test_command_timeout_is_reported(known_hosts: str) -> None:
-    executor = _executor(known_hosts, FakeClient(read_error=TimeoutError()))
-    result = executor.run("uname -r")
-    assert result.timed_out is True
+async def test_connection_options_are_strict(known_hosts: str) -> None:
+    connector = FakeConnector(FakeConnection())
+    executor = await _executor(known_hosts, connector, allow_agent=False, key_filename="/k")
+    _host, options = connector.calls[0]
+    assert options["known_hosts"] == known_hosts
+    assert options["agent_forwarding"] is False
+    assert options["agent_path"] is None
+    assert options["client_keys"] == ["/k"]
+    assert options["keepalive_interval"] == 30
+    assert options["config"] == []
+    assert executor.host_key_fingerprint == "ssh-ed25519 SHA256:fake"
 
 
-def test_channel_failure_is_transport_error(known_hosts: str) -> None:
-    executor = _executor(known_hosts, FakeClient(read_error=EOFError()))
-    result = executor.run("uname -r")
-    assert result.transport_error is not None
+async def test_proxy_jump_uses_same_known_hosts_and_tunnel(known_hosts: str) -> None:
+    jump, target = FakeConnection(), FakeConnection()
+    connector = FakeConnector(jump, target)
+    await _executor(known_hosts, connector, proxy_jump="bastion@gw:2222")
+    (jump_host, jump_options), (target_host, target_options) = connector.calls
+    assert (jump_host, jump_options["username"], jump_options["port"]) == ("gw", "bastion", 2222)
+    assert jump_options["known_hosts"] == known_hosts
+    assert target_host == "web01"
+    assert target_options["tunnel"] is jump
 
 
-def test_missing_exit_status_is_transport_error(known_hosts: str) -> None:
-    result = _executor(known_hosts, FakeClient(code=-1)).run("uname -r")
-    assert result.transport_error is not None
+async def test_failed_target_closes_jump_connection(known_hosts: str) -> None:
+    jump = FakeConnection()
+    connector = FakeConnector(jump, asyncssh.PermissionDenied("denied"))
+    with pytest.raises(TargetConnectionError, match="via bastion@gw"):
+        await _executor(known_hosts, connector, proxy_jump="bastion@gw")
+    assert jump.closed
 
 
-def test_command_not_found_is_marked_unavailable(known_hosts: str) -> None:
-    result = _executor(known_hosts, FakeClient(code=127)).run("missing-tool")
-    assert result.unavailable is True
+async def test_command_timeout_is_reported(known_hosts: str) -> None:
+    connection = FakeConnection(error=TimeoutError())
+    executor = await _executor(known_hosts, FakeConnector(connection))
+    assert (await executor.run("uname -r")).timed_out is True
 
 
-def test_corrupt_known_hosts_is_rejected(tmp_path: Path) -> None:
-    corrupt = tmp_path / "known_hosts"
-    corrupt.write_text("web01 ssh-ed25519 not-base64!\n", encoding="utf-8")
-    with pytest.raises(HostKeyValidationError, match="could not be read"):
-        SSHExecutor("web01", "auditor", known_hosts=str(corrupt))
+async def test_channel_failure_is_transport_error(known_hosts: str) -> None:
+    connection = FakeConnection(error=asyncssh.ChannelOpenError(2, "closed"))
+    executor = await _executor(known_hosts, FakeConnector(connection))
+    assert (await executor.run("uname -r")).transport_error is not None
 
 
-def test_stdin_is_sent_on_the_channel_and_never_in_the_result(known_hosts: str) -> None:
-    client = FakeClient()
-    result = _executor(known_hosts, client).run("sudo -S -p '' -v", stdin="s3cret\n")
-    stdin_stream = client.last[0]
-    assert stdin_stream.written == "s3cret\n"
-    assert stdin_stream.channel.write_shutdown is True
+async def test_missing_exit_status_is_transport_error(known_hosts: str) -> None:
+    connection = FakeConnection(completed=FakeCompleted(exit_status=None))
+    executor = await _executor(known_hosts, FakeConnector(connection))
+    assert (await executor.run("uname -r")).transport_error is not None
+
+
+async def test_command_not_found_is_marked_unavailable(known_hosts: str) -> None:
+    connection = FakeConnection(completed=FakeCompleted(exit_status=127))
+    executor = await _executor(known_hosts, FakeConnector(connection))
+    assert (await executor.run("missing-tool")).unavailable is True
+
+
+async def test_stdin_is_sent_as_input_and_never_in_the_result(known_hosts: str) -> None:
+    connection = FakeConnection()
+    executor = await _executor(known_hosts, FakeConnector(connection))
+    result = await executor.run("sudo -S -p '' -v", stdin="s3cret\n")
+    assert connection.calls[0][1]["input"] == "s3cret\n"
     assert "s3cret" not in result.model_dump_json()
 
 
-def test_stdin_is_closed_even_without_data(known_hosts: str) -> None:
-    client = FakeClient()
-    _executor(known_hosts, client).run("uname -r")
-    assert client.last[0].written == ""
-    assert client.last[0].channel.write_shutdown is True
+async def test_stdin_is_closed_when_there_is_no_data(known_hosts: str) -> None:
+    connection = FakeConnection()
+    executor = await _executor(known_hosts, FakeConnector(connection))
+    await executor.run("uname -r")
+    assert connection.calls[0][1]["stdin"] is asyncssh.DEVNULL
+
+
+def test_corrupt_known_hosts_is_rejected(tmp_path: Path) -> None:
+    from egida.execution.ssh import validate_known_hosts
+
+    corrupt = tmp_path / "known_hosts"
+    corrupt.write_text("web01 ssh-ed25519 not-base64!\n", encoding="utf-8")
+    with pytest.raises(HostKeyValidationError, match="could not be read"):
+        validate_known_hosts(str(corrupt))
 
 
 def test_parse_proxy_jump() -> None:
@@ -206,3 +188,96 @@ def test_parse_proxy_jump() -> None:
 def test_parse_proxy_jump_rejects_invalid_target() -> None:
     with pytest.raises(ValueError, match="USER@HOST"):
         parse_proxy_jump("example.org")
+
+
+# --- Real protocol tests against an in-process AsyncSSH server -------------------------
+
+
+class _Server(asyncssh.SSHServer):
+    def begin_auth(self, username: str) -> bool:
+        return True
+
+    def password_auth_supported(self) -> bool:
+        return True
+
+    def validate_password(self, username: str, password: str) -> bool:
+        return username == "auditor" and password == "pw"
+
+
+async def _handle(process: Any) -> None:
+    command = process.command or ""
+    if command == "uname -r":
+        process.stdout.write("6.1.0-test\n")
+        process.exit(0)
+    elif command == "read-stdin":
+        data = await process.stdin.read()
+        process.stdout.write(f"got {len(data)} bytes\n")
+        process.exit(0)
+    else:
+        process.stderr.write(f"{command}: not found\n")
+        process.exit(127)
+
+
+@pytest.fixture
+async def ssh_server(tmp_path: Path) -> Any:
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.listen(
+        "127.0.0.1",
+        0,
+        server_host_keys=[host_key],
+        server_factory=_Server,
+        process_factory=_handle,
+    )
+    port = server.sockets[0].getsockname()[1]
+    known = tmp_path / "known_hosts"
+    known.write_text(
+        f"[127.0.0.1]:{port} {host_key.export_public_key().decode()}", encoding="utf-8"
+    )
+    yield port, str(known), host_key
+    server.close()
+    await server.wait_closed()
+
+
+async def _real_connect(**options: Any) -> Any:
+    return await asyncssh.connect(password="pw", client_keys=None, agent_path=None, **options)
+
+
+async def test_real_server_runs_commands_and_reports_fingerprint(ssh_server: Any) -> None:
+    port, known, host_key = ssh_server
+
+    async def connector(host: str, **options: Any) -> Any:
+        options.pop("agent_path", None)
+        return await _real_connect(host=host, **options)
+
+    executor = await SSHExecutor.connect(
+        "127.0.0.1", "auditor", port=port, known_hosts=known, connector=connector
+    )
+    try:
+        assert executor.host_key_fingerprint == (
+            f"ssh-ed25519 {host_key.convert_to_public().get_fingerprint('sha256')}"
+        )
+        result = await executor.run("uname -r")
+        assert (result.return_code, result.stdout) == (0, "6.1.0-test\n")
+        piped = await executor.run("read-stdin", stdin="abc\n")
+        assert piped.stdout == "got 4 bytes\n"
+        empty = await executor.run("read-stdin")
+        assert empty.stdout == "got 0 bytes\n"
+        assert (await executor.run("nope")).unavailable is True
+    finally:
+        await executor.close()
+
+
+async def test_real_server_with_unknown_key_is_rejected(ssh_server: Any, tmp_path: Path) -> None:
+    port, _known, _key = ssh_server
+    other = tmp_path / "other_known_hosts"
+    stranger = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode()
+    other.write_text(f"[127.0.0.1]:{port} {stranger}", encoding="utf-8")
+
+    async def connector(host: str, **options: Any) -> Any:
+        options.pop("agent_path", None)
+        return await _real_connect(host=host, **options)
+
+    with pytest.raises(HostKeyValidationError):
+        await SSHExecutor.connect(
+            "127.0.0.1", "auditor", port=port, known_hosts=str(other), connector=connector
+        )

@@ -1,5 +1,5 @@
+import asyncio
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Annotated
 
@@ -20,7 +20,7 @@ from egida.core.models import (
 )
 from egida.core.orchestrator import connect, run_audit
 from egida.execution.base import EnvironmentExecutor, Executor
-from egida.execution.ssh import DEFAULT_KNOWN_HOSTS, SSHExecutor
+from egida.execution.ssh import DEFAULT_KNOWN_HOSTS
 from egida.platform.detection import workstation_info
 from egida.platform.discovery import discover
 from egida.privileges.sudoers import privileged_commands, render_sudoers
@@ -179,7 +179,7 @@ def audit_inventory(
     root = _project_root()
     selected = _select_rules(root, profile, modules)
 
-    def audit_target(item: InventoryTarget) -> AuditReport:
+    async def audit_target(item: InventoryTarget) -> AuditReport:
         target = AuditTarget(
             kind=TargetKind.SSH,
             host=item.host,
@@ -190,9 +190,9 @@ def audit_inventory(
             timeout=timeout,
             proxy_jump=item.proxy_jump,
         )
-        executor = _open(target, allow_agent=not no_agent)
+        executor = await _open(target, allow_agent=not no_agent)
         try:
-            return run_audit(
+            return await run_audit(
                 target,
                 selected,
                 executor,
@@ -201,19 +201,26 @@ def audit_inventory(
                 prompt=authorize and not non_interactive,
             )
         finally:
-            if isinstance(executor, SSHExecutor):
-                executor.close()
+            await executor.close()
+
+    async def audit_all() -> list[AuditReport | BaseException]:
+        semaphore = asyncio.Semaphore(workers)
+
+        async def bounded(item: InventoryTarget) -> AuditReport:
+            async with semaphore:
+                return await audit_target(item)
+
+        return await asyncio.gather(*(bounded(item) for item in targets), return_exceptions=True)
 
     reports: list[AuditReport] = []
     errors: dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_targets = {pool.submit(audit_target, item): item for item in targets}
-        for future in as_completed(future_targets):
-            item = future_targets[future]
-            try:
-                reports.append(future.result())
-            except (EgidaError, typer.Exit) as exc:
-                errors[f"{item.user}@{item.host}"] = str(exc)
+    for item, outcome in zip(targets, asyncio.run(audit_all()), strict=True):
+        if isinstance(outcome, AuditReport):
+            reports.append(outcome)
+        elif isinstance(outcome, EgidaError | typer.Exit):
+            errors[f"{item.user}@{item.host}"] = str(outcome) or "connection failed"
+        else:
+            raise outcome
     if errors:
         for target_name, message in sorted(errors.items()):
             typer.echo(f"{target_name}: {message}", err=True)
@@ -245,9 +252,9 @@ def _ssh_target(
     )
 
 
-def _open(target: AuditTarget, allow_agent: bool) -> Executor:
+async def _open(target: AuditTarget, allow_agent: bool) -> Executor:
     try:
-        executor = connect(target, allow_agent=allow_agent)
+        executor = await connect(target, allow_agent=allow_agent)
     except EgidaError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -283,19 +290,22 @@ def _run_audit(
         raise typer.BadParameter("output must be json, markdown, html, or text")
     root = _project_root()
     selected = _select_rules(root, profile, modules)
-    executor = _open(target, allow_agent)
-    try:
-        report = run_audit(
-            target,
-            selected,
-            executor,
-            privilege_mode=privilege_mode,
-            authorize=authorize,
-            prompt=prompt,
-        )
-    finally:
-        if isinstance(executor, SSHExecutor):
-            executor.close()
+
+    async def audit() -> AuditReport:
+        executor = await _open(target, allow_agent)
+        try:
+            return await run_audit(
+                target,
+                selected,
+                executor,
+                privilege_mode=privilege_mode,
+                authorize=authorize,
+                prompt=prompt,
+            )
+        finally:
+            await executor.close()
+
+    report = asyncio.run(audit())
     results = report.results
     if report_path:
         if output == "json":
@@ -411,12 +421,15 @@ def privileges_sudoers(
     if ssh:
         target = _ssh_target(ssh, known_hosts, key, port, timeout)
         target.proxy_jump = proxy_jump
-        executor = _open(target, not no_agent)
-        try:
-            facts = discover(EnvironmentExecutor(executor))
-        finally:
-            if isinstance(executor, SSHExecutor):
-                executor.close()
+
+        async def discover_target() -> TargetFacts:
+            executor = await _open(target, not no_agent)
+            try:
+                return await discover(EnvironmentExecutor(executor))
+            finally:
+                await executor.close()
+
+        facts = asyncio.run(discover_target())
         user = user or target.user
         source = f"discovered on {target.host}"
     if not user:

@@ -14,7 +14,7 @@ from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult
 from egida.privileges.manager import AuthorizationMethod, AuthorizationStatus, PrivilegeManager
 from egida.privileges.sudo import classify
 from egida.privileges.sudoers import privileged_commands, render_sudoers
-from tests.fakes import FakeHost, ok, refused
+from tests.fakes import FakeHost, ok, refused, returns
 
 TARGET = AuditTarget(kind=TargetKind.SSH, host="web01", user="auditor")
 PASSWORD = "correct horse"
@@ -60,10 +60,10 @@ def _never_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("egida.privileges.manager.getpass.getpass", reader)
 
 
-def test_remote_password_goes_only_through_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_remote_password_goes_only_through_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     prompts = _prompt(monkeypatch)
     host = FakeHost({f"sudo -n -- {ASLR}": ok("2")}, sudo_password=PASSWORD)
-    report = run_audit(
+    report = await run_audit(
         TARGET,
         [_rule("kernel.sudo")],
         host,
@@ -80,28 +80,30 @@ def test_remote_password_goes_only_through_stdin(monkeypatch: pytest.MonkeyPatch
     assert PASSWORD not in report.model_dump_json()
 
 
-def test_password_is_discarded_when_sudo_reuses_its_ticket(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_password_is_discarded_when_sudo_reuses_its_ticket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _prompt(monkeypatch)
     manager = PrivilegeManager(PrivilegeMode.SUDO_ON_DEMAND, FakeHost(sudo_password=PASSWORD))
     answers = iter([False, True])
-    monkeypatch.setattr(manager, "sudo_available", lambda: next(answers))
-    assert manager.authorize(prompt=True) == AuthorizationStatus.AUTHORIZED
+    monkeypatch.setattr(manager, "sudo_available", returns(lambda: next(answers)))
+    assert await manager.authorize(prompt=True) == AuthorizationStatus.AUTHORIZED
     assert manager.method == AuthorizationMethod.NONINTERACTIVE
     assert manager._credential() is None
 
 
-def test_close_drops_the_password(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_close_drops_the_password(monkeypatch: pytest.MonkeyPatch) -> None:
     _prompt(monkeypatch)
     manager = PrivilegeManager(PrivilegeMode.SUDO_ON_DEMAND, FakeHost(sudo_password=PASSWORD))
-    manager.authorize(prompt=True)
+    await manager.authorize(prompt=True)
     assert manager._credential() == PASSWORD
     manager.close()
     assert manager._credential() is None
 
 
-def test_wrong_password_keeps_rules_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_wrong_password_keeps_rules_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     _prompt(monkeypatch, "wrong")
-    report = run_audit(
+    report = await run_audit(
         TARGET,
         [_rule("kernel.sudo")],
         FakeHost(sudo_password=PASSWORD),
@@ -115,25 +117,25 @@ def test_wrong_password_keeps_rules_pending(monkeypatch: pytest.MonkeyPatch) -> 
     assert report.authorization_detail == "sudo rejected the password"
 
 
-def test_requiretty_is_reported_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_requiretty_is_reported_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     _prompt(monkeypatch)
     manager = PrivilegeManager(PrivilegeMode.SUDO_ON_DEMAND, _TtyHost())
-    assert manager.authorize(prompt=True) == AuthorizationStatus.UNAVAILABLE
+    assert await manager.authorize(prompt=True) == AuthorizationStatus.UNAVAILABLE
     assert "requiretty" in (manager.detail or "")
 
 
 class _TtyHost(FakeHost):
-    def run(
+    async def run(
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
         if command == "sudo -S -p '' -v":
             return refused("sudo: sorry, you must have a tty to run sudo")
-        return super().run(command, timeout=timeout, stdin=stdin)
+        return await super().run(command, timeout=timeout, stdin=stdin)
 
 
-def test_non_interactive_never_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_non_interactive_never_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
     _never_prompt(monkeypatch)
-    report = run_audit(
+    report = await run_audit(
         TARGET,
         [_rule("kernel.sudo")],
         FakeHost(),
@@ -145,7 +147,7 @@ def test_non_interactive_never_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert report.authorization_status == "unavailable"
 
 
-def test_allowlist_mode_runs_allowed_commands_and_marks_others_not_checked(
+async def test_allowlist_mode_runs_allowed_commands_and_marks_others_not_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _never_prompt(monkeypatch)
@@ -158,7 +160,7 @@ def test_allowlist_mode_runs_allowed_commands_and_marks_others_not_checked(
         parameters={"path": "/etc/shadow"},
         expected=["640"],
     )
-    report = run_audit(
+    report = await run_audit(
         TARGET,
         [_rule("kernel.sudo"), shadow],
         host,
@@ -174,11 +176,11 @@ def test_allowlist_mode_runs_allowed_commands_and_marks_others_not_checked(
     assert report.pending_rules == ["filesystem.shadow"]
 
 
-def test_allowlist_mode_without_sudoers_entry_is_unavailable(
+async def test_allowlist_mode_without_sudoers_entry_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _never_prompt(monkeypatch)
-    report = run_audit(
+    report = await run_audit(
         TARGET,
         [_rule("kernel.sudo")],
         FakeHost(),

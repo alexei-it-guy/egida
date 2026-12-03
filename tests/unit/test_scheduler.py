@@ -2,13 +2,14 @@ from egida.core.models import AuditRule, PrivilegeLevel, PrivilegeMode, ResultSt
 from egida.core.scheduler import AuditScheduler
 from egida.execution.base import ExecutionResult, Executor
 from egida.privileges.manager import AuthorizationStatus, PrivilegeManager
+from tests.fakes import returns
 
 
 class SchedulerExecutor(Executor):
     def __init__(self) -> None:
         self.commands: list[str] = []
 
-    def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
+    async def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
         self.commands.append(command)
         return ExecutionResult(command=command, stdout="2", return_code=0)
 
@@ -27,9 +28,9 @@ def _rule(rule_id: str, privilege: PrivilegeLevel) -> AuditRule:
     )
 
 
-def test_scheduler_runs_unprivileged_and_defers_sudo() -> None:
+async def test_scheduler_runs_unprivileged_and_defers_sudo() -> None:
     manager = PrivilegeManager()
-    result = AuditScheduler().run(
+    result = await AuditScheduler().run(
         [_rule("user.check", PrivilegeLevel.USER), _rule("sudo.check", PrivilegeLevel.SUDO)],
         SchedulerExecutor(),
         manager,
@@ -40,10 +41,10 @@ def test_scheduler_runs_unprivileged_and_defers_sudo() -> None:
     assert result.pending_rule_ids == ["sudo.check"]
 
 
-def test_root_does_not_run_privileged_rules_without_explicit_authorization() -> None:
+async def test_root_does_not_run_privileged_rules_without_explicit_authorization() -> None:
     executor = SchedulerExecutor()
     manager = PrivilegeManager(PrivilegeMode.SUDO_ON_DEMAND, target_uid=0)
-    result = AuditScheduler().run(
+    result = await AuditScheduler().run(
         [_rule("user.check", PrivilegeLevel.USER), _rule("root.check", PrivilegeLevel.ROOT)],
         executor,
         manager,
@@ -58,22 +59,22 @@ def test_root_does_not_run_privileged_rules_without_explicit_authorization() -> 
     assert result.authorization_status == AuthorizationStatus.NOT_REQUESTED
 
 
-def test_root_authorization_runs_privileged_rules_after_user_rules() -> None:
+async def test_root_authorization_runs_privileged_rules_after_user_rules() -> None:
     events: list[str] = []
 
     class OrderedExecutor(SchedulerExecutor):
-        def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
+        async def run(self, command: str, *, timeout: float = 10.0) -> ExecutionResult:
             events.append("run")
-            return super().run(command, timeout=timeout)
+            return await super().run(command, timeout=timeout)
 
     class OrderedRootManager(PrivilegeManager):
-        def authorize(self, *, prompt: bool = False) -> AuthorizationStatus:
+        async def authorize(self, *, prompt: bool = False) -> AuthorizationStatus:
             events.append("authorize")
-            return super().authorize(prompt=prompt)
+            return await super().authorize(prompt=prompt)
 
     executor = OrderedExecutor()
     manager = OrderedRootManager(PrivilegeMode.SUDO_ON_DEMAND, target_uid=0)
-    result = AuditScheduler().run(
+    result = await AuditScheduler().run(
         [_rule("user.check", PrivilegeLevel.USER), _rule("root.check", PrivilegeLevel.ROOT)],
         executor,
         manager,
@@ -85,10 +86,10 @@ def test_root_authorization_runs_privileged_rules_after_user_rules() -> None:
     assert [item.status for item in result.results] == [ResultStatus.PASS, ResultStatus.PASS]
 
 
-def test_scheduler_can_authorize_noninteractive_sudo(monkeypatch) -> None:
+async def test_scheduler_can_authorize_noninteractive_sudo(monkeypatch) -> None:
     manager = PrivilegeManager(PrivilegeMode.SUDO_ON_DEMAND)
-    monkeypatch.setattr(manager, "sudo_available", lambda: True)
-    result = AuditScheduler().run(
+    monkeypatch.setattr(manager, "sudo_available", returns(lambda: True))
+    result = await AuditScheduler().run(
         [_rule("sudo.check", PrivilegeLevel.SUDO)], SchedulerExecutor(), manager, authorize=True
     )
     assert result.authorization_status == AuthorizationStatus.AUTHORIZED

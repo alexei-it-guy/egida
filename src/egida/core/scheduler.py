@@ -2,8 +2,11 @@ from pydantic import BaseModel, Field
 
 from egida.core.engine import evaluate
 from egida.core.models import AuditResult, AuditRule, PrivilegeLevel, ResultStatus, TargetFacts
-from egida.execution.base import Executor
+from egida.execution.base import MAX_PARALLEL_COMMANDS, Executor, gather_limited
 from egida.privileges.manager import AuthorizationStatus, PrivilegeManager
+
+#: Commands run at once on one target; keeps the audit light on small servers.
+DEFAULT_CONCURRENCY = MAX_PARALLEL_COMMANDS
 
 
 class SchedulerResult(BaseModel):
@@ -13,9 +16,16 @@ class SchedulerResult(BaseModel):
 
 
 class AuditScheduler:
-    """Run rules once, first without privilege and optionally with sudo."""
+    """Run rules once, first without privilege and optionally with sudo.
 
-    def run(
+    Rules of one phase run concurrently, bounded by ``concurrency``; results keep the
+    order of the rule list so reports are stable.
+    """
+
+    def __init__(self, concurrency: int = DEFAULT_CONCURRENCY) -> None:
+        self.concurrency = max(1, concurrency)
+
+    async def run(
         self,
         rules: list[AuditRule],
         executor: Executor,
@@ -35,29 +45,21 @@ class AuditScheduler:
             for rule in rules
             if rule.required_privilege in {PrivilegeLevel.SUDO, PrivilegeLevel.ROOT}
         ]
-        results = [
-            self._annotate(
-                evaluate(rule, executor, manager.effective_level, facts),
-                executor,
-                "trusted-handler",
-            )
-            for rule in immediate
-        ]
+        results = await self._evaluate_all(
+            immediate, executor, manager.effective_level, facts, "trusted-handler"
+        )
         if not privileged:
             return SchedulerResult(results=results, authorization_status=manager.status)
         # Privilege is only requested after every unprivileged rule has run.
         if authorize:
-            manager.authorize(prompt=prompt)
+            await manager.authorize(prompt=prompt)
         if manager.authorized:
             level = PrivilegeLevel.ROOT if manager.is_root else PrivilegeLevel.SUDO
             method = "root" if manager.is_root else manager.method.value
             privileged_executor = manager.privileged_executor(executor)
-            elevated = [
-                self._annotate(
-                    evaluate(rule, privileged_executor, level, facts), privileged_executor, method
-                )
-                for rule in privileged
-            ]
+            elevated = await self._evaluate_all(
+                privileged, privileged_executor, level, facts, method
+            )
             results.extend(elevated)
             return SchedulerResult(
                 results=results,
@@ -86,6 +88,20 @@ class AuditScheduler:
             pending_rule_ids=[rule.id for rule in privileged],
             authorization_status=manager.status,
         )
+
+    async def _evaluate_all(
+        self,
+        rules: list[AuditRule],
+        executor: Executor,
+        level: PrivilegeLevel,
+        facts: TargetFacts | None,
+        method: str,
+    ) -> list[AuditResult]:
+        async def one(rule: AuditRule) -> AuditResult:
+            result = await evaluate(rule, executor, level, facts)
+            return self._annotate(result, executor, method)
+
+        return await gather_limited((one(rule) for rule in rules), self.concurrency)
 
     @staticmethod
     def _annotate(result: AuditResult, executor: Executor, method: str) -> AuditResult:

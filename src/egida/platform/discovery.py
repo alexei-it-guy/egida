@@ -6,7 +6,7 @@ audit, so for SSH targets every fact describes the *remote* host, never the work
 
 from egida.core.models import TargetFacts
 from egida.evidence.sanitizer import sanitize
-from egida.execution.base import ExecutionResult, Executor
+from egida.execution.base import ExecutionResult, Executor, gather_limited
 from egida.execution.command import DISCOVERY_COMMANDS, KNOWN_TOOLS, TOOL_DIRECTORIES
 
 DISCOVERY_TIMEOUT = 10.0
@@ -83,13 +83,14 @@ def _describe_failure(name: str, result: ExecutionResult) -> str:
     return sanitize(f"discovery {name}: {reason}")
 
 
-def discover(executor: Executor) -> TargetFacts:
+async def discover(executor: Executor) -> TargetFacts:
     """Collect facts; failures are recorded, never raised, and never guessed."""
     facts = TargetFacts(host_key_fingerprint=executor.host_key_fingerprint)
-    results = {
-        name: executor.run(command, timeout=DISCOVERY_TIMEOUT)
-        for name, command in DISCOVERY_COMMANDS.items()
-    }
+    names = list(DISCOVERY_COMMANDS)
+    outcomes = await gather_limited(
+        executor.run(DISCOVERY_COMMANDS[name], timeout=DISCOVERY_TIMEOUT) for name in names
+    )
+    results = dict(zip(names, outcomes, strict=True))
 
     for name in ("uid", "user", "os_release", "kernel", "tool_inventory"):
         result = results[name]

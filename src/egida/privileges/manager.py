@@ -78,16 +78,17 @@ class PrivilegeManager:
     def authorized(self) -> bool:
         return self.status == AuthorizationStatus.AUTHORIZED
 
-    def _check(self, command: str) -> bool:
-        return self.executor.run(command, timeout=SUDO_CHECK_TIMEOUT).return_code == 0
+    async def _check(self, command: str) -> bool:
+        result = await self.executor.run(command, timeout=SUDO_CHECK_TIMEOUT)
+        return result.return_code == 0
 
-    def sudo_available(self) -> bool:
+    async def sudo_available(self) -> bool:
         """True when sudo works without a password for every command (NOPASSWD: ALL)."""
-        return self._check("sudo -n -v")
+        return await self._check("sudo -n -v")
 
-    def allowlist_available(self) -> bool:
+    async def allowlist_available(self) -> bool:
         """True when at least one NOPASSWD sudoers entry exists for this user."""
-        return self._check("sudo -n -l")
+        return await self._check("sudo -n -l")
 
     def requires_elevation(self, required: PrivilegeLevel) -> bool:
         if required in {PrivilegeLevel.NONE, PrivilegeLevel.USER}:
@@ -103,13 +104,13 @@ class PrivilegeManager:
         self.status, self.method, self.detail = status, method, detail
         return status
 
-    def authorize(self, *, prompt: bool = False) -> AuthorizationStatus:
+    async def authorize(self, *, prompt: bool = False) -> AuthorizationStatus:
         if self.mode == PrivilegeMode.STANDARD_USER:
             return self._set(AuthorizationStatus.DENIED, detail="standard-user mode never elevates")
         if self.is_root:
             return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.ROOT)
         if self.mode == PrivilegeMode.RESTRICTED_ADMINISTRATOR:
-            if self.allowlist_available():
+            if await self.allowlist_available():
                 return self._set(
                     AuthorizationStatus.AUTHORIZED,
                     AuthorizationMethod.ALLOWLIST,
@@ -122,16 +123,16 @@ class PrivilegeManager:
                     "'egida privileges sudoers'"
                 ),
             )
-        if self.sudo_available():
+        if await self.sudo_available():
             return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.NONINTERACTIVE)
         if not prompt:
             return self._set(
                 AuthorizationStatus.UNAVAILABLE,
                 detail="sudo requires a password and prompting is disabled",
             )
-        return self._authorize_with_password()
+        return await self._authorize_with_password()
 
-    def _authorize_with_password(self) -> AuthorizationStatus:
+    async def _authorize_with_password(self) -> AuthorizationStatus:
         reader = self._password_reader or getpass.getpass
         try:
             password = reader(
@@ -142,7 +143,7 @@ class PrivilegeManager:
             return self._set(AuthorizationStatus.CANCELLED, detail="password prompt cancelled")
         if not password:
             return self._set(AuthorizationStatus.CANCELLED, detail="empty password")
-        result = self.executor.run(
+        result = await self.executor.run(
             "sudo -S -p '' -v", timeout=SUDO_CHECK_TIMEOUT, stdin=f"{password}\n"
         )
         if result.timed_out or result.transport_error or result.return_code != 0:
@@ -167,7 +168,7 @@ class PrivilegeManager:
                     else "sudo validation failed"
                 ),
             )
-        if self.sudo_available():
+        if await self.sudo_available():
             del password
             return self._set(
                 AuthorizationStatus.AUTHORIZED,

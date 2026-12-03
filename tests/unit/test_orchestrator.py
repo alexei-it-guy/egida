@@ -34,8 +34,8 @@ def _aslr(value: str = "2") -> dict[str, ExecutionResult]:
     }
 
 
-def test_report_contains_remote_facts() -> None:
-    report = run_audit(TARGET, [_rule("kernel.aslr")], FakeHost(_aslr()))
+async def test_report_contains_remote_facts() -> None:
+    report = await run_audit(TARGET, [_rule("kernel.aslr")], FakeHost(_aslr()))
     assert report.distribution == "Debian GNU/Linux 12 (bookworm)"
     assert report.kernel == "6.1.0-18-amd64"
     assert report.target_facts is not None
@@ -45,16 +45,16 @@ def test_report_contains_remote_facts() -> None:
     assert report.results[0].privilege_level == PrivilegeLevel.USER
 
 
-def test_every_command_runs_with_fixed_locale_and_path() -> None:
+async def test_every_command_runs_with_fixed_locale_and_path() -> None:
     host = FakeHost(_aslr())
-    run_audit(TARGET, [_rule("kernel.aslr")], host)
+    await run_audit(TARGET, [_rule("kernel.aslr")], host)
     assert host.commands
     assert all(command.startswith(ENVIRONMENT_PREFIX + " ") for command in host.commands)
 
 
-def test_sudo_is_applied_inside_the_environment_prefix() -> None:
+async def test_sudo_is_applied_inside_the_environment_prefix() -> None:
     host = FakeHost({**_aslr(), "sudo -n -v": ok("")})
-    report = run_audit(
+    report = await run_audit(
         TARGET,
         [_rule("kernel.sudo", PrivilegeLevel.SUDO)],
         host,
@@ -68,9 +68,9 @@ def test_sudo_is_applied_inside_the_environment_prefix() -> None:
     )
 
 
-def test_remote_root_uid_runs_privileged_rules_after_authorization() -> None:
+async def test_remote_root_uid_runs_privileged_rules_after_authorization() -> None:
     host = FakeHost(_aslr(), uid=0)
-    report = run_audit(
+    report = await run_audit(
         TARGET,
         [_rule("kernel.root", PrivilegeLevel.ROOT)],
         host,
@@ -83,8 +83,8 @@ def test_remote_root_uid_runs_privileged_rules_after_authorization() -> None:
     assert not any("sudo" in command for command in host.commands)
 
 
-def test_remote_sudo_unavailable_keeps_rules_pending() -> None:
-    report = run_audit(
+async def test_remote_sudo_unavailable_keeps_rules_pending() -> None:
+    report = await run_audit(
         TARGET,
         [_rule("kernel.sudo", PrivilegeLevel.SUDO)],
         FakeHost(_aslr()),
@@ -97,13 +97,13 @@ def test_remote_sudo_unavailable_keeps_rules_pending() -> None:
     assert report.authorization_status == "unavailable"
 
 
-def test_unsupported_remote_distribution_is_not_applicable() -> None:
+async def test_unsupported_remote_distribution_is_not_applicable() -> None:
     host = FakeHost(_aslr(), os_release='ID=rocky\nID_LIKE="rhel centos fedora"\n')
-    report = run_audit(TARGET, [_rule("kernel.aslr")], host)
+    report = await run_audit(TARGET, [_rule("kernel.aslr")], host)
     assert report.results[0].status == ResultStatus.NOT_APPLICABLE
 
 
-def test_discovery_and_rule_errors_are_listed() -> None:
+async def test_discovery_and_rule_errors_are_listed() -> None:
     host = FakeHost(
         {
             "cat /proc/sys/kernel/randomize_va_space": ExecutionResult(
@@ -111,6 +111,6 @@ def test_discovery_and_rule_errors_are_listed() -> None:
             )
         }
     )
-    report = run_audit(TARGET, [_rule("kernel.aslr")], host)
+    report = await run_audit(TARGET, [_rule("kernel.aslr")], host)
     assert report.results[0].status == ResultStatus.ERROR
     assert "kernel.aslr: SSH channel error: EOFError" in report.execution_errors
