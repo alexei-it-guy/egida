@@ -7,7 +7,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
-reports/
+/reports/
 .env
 .python/
 .uv-cache/

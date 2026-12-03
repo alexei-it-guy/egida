@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><title>EGIDA audit</title></head>
+<body><h1>EGIDA audit {{ report.audit_id }}</h1>
+<ul>
+<li>Target: {{ report.target.host }} ({{ report.target.kind }})</li>
+<li>Distribution: {{ report.distribution or "unknown" }}</li>
+<li>Kernel: {{ report.kernel or "unknown" }}</li>
+{% if report.target_facts %}<li>Audit user: {{ report.target_facts.user or "unknown" }} (uid {{ report.target_facts.uid }})</li>
+{% if report.target_facts.host_key_fingerprint %}<li>Verified host key: <code>{{ report.target_facts.host_key_fingerprint }}</code></li>{% endif %}{% endif %}
+<li>Privilege mode: {{ report.privilege_mode }} (authorization: {{ report.authorization_status }})</li>
+<li>Coverage: {{ "%.0f"|format(report.audit_coverage * 100) }}%</li>
+</ul>
+{% if report.execution_errors %}<h2>Execution errors</h2><ul>{% for error in report.execution_errors %}<li>{{ error }}</li>{% endfor %}</ul>{% endif %}
+<h2>Results</h2>
+<table><tr><th>Rule</th><th>Status</th><th>Privilege</th><th>Detail</th><th>Evidence</th></tr>
+{% for result in report.results %}<tr><td>{{ result.rule_id }}</td><td>{{ result.status }}</td><td>{{ result.privilege_level }}</td><td>{{ result.error or result.limitation or "" }}</td><td><pre>{{ result.evidence }}</pre></td></tr>{% endfor %}
+</table></body></html>
