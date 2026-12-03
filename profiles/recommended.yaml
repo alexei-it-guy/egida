@@ -1,0 +1,4 @@
+name: recommended
+description: Essential plus medium severity controls; the default starting point.
+extends: essential
+select: recommended

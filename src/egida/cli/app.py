@@ -8,7 +8,7 @@ import yaml
 from rich import print
 
 from egida import __version__
-from egida.core.exceptions import EgidaError
+from egida.core.exceptions import EgidaError, RuleValidationError
 from egida.core.models import (
     AuditReport,
     AuditRule,
@@ -28,6 +28,7 @@ from egida.reporting.html import write_html
 from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
 from egida.rules.loader import load_rules
+from egida.rules.profiles import rules_for_profile
 
 app = typer.Typer(help="Read-only Linux security auditing.")
 system_app = typer.Typer()
@@ -97,7 +98,7 @@ def system_info() -> None:
 
 @audit_app.command("local")
 def audit_local(
-    profile: str = "standard",
+    profile: str = "recommended",
     modules: str | None = None,
     output: str = "json",
     report: Path | None = None,
@@ -120,7 +121,7 @@ def audit_local(
 @audit_app.command("ssh")
 def audit_ssh(
     target: str,
-    profile: str = "standard",
+    profile: str = "recommended",
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
     key: Path | None = None,
     port: int = 22,
@@ -155,7 +156,7 @@ def audit_ssh(
 @audit_app.command("inventory")
 def audit_inventory(
     inventory: Path,
-    profile: str = "standard",
+    profile: str = "recommended",
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
     key: Path | None = None,
     output: str = "json",
@@ -266,8 +267,11 @@ async def _open(target: AuditTarget, allow_agent: bool) -> Executor:
 
 
 def _select_rules(root: Path, profile: str, modules: str | None) -> list[AuditRule]:
-    rules = load_rules(root / "data" / "rules")
-    selected = _rules_for_profile(rules, root / "profiles" / f"{profile}.yaml")
+    try:
+        rules = load_rules(root / "data" / "rules")
+        selected = rules_for_profile(root / "profiles", profile, rules)
+    except RuleValidationError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     if modules:
         requested = {item.strip() for item in modules.split(",") if item.strip()}
         selected = [rule for rule in selected if rule.category in requested]
@@ -352,7 +356,8 @@ def _print_summary(report: AuditReport) -> None:
         f"FAIL: {counts.get('FAIL', 0)} | WARNING: {counts.get('WARNING', 0)} | "
         f"ERROR: {counts.get('ERROR', 0)} | "
         f"NOT_APPLICABLE: {counts.get('NOT_APPLICABLE', 0)} | "
-        f"NOT_CHECKED: {counts.get('NOT_CHECKED', 0)}"
+        f"NOT_CHECKED: {counts.get('NOT_CHECKED', 0)} | "
+        f"MANUAL: {counts.get('MANUAL', 0)}"
     )
     print(
         f"Privilege: {report.privilege_mode} | {report.authorization_status} "
@@ -362,16 +367,6 @@ def _print_summary(report: AuditReport) -> None:
         print(f"Authorization: {report.authorization_detail}")
     if report.pending_rules:
         print(f"Privileged checks pending: {len(report.pending_rules)}")
-
-
-def _rules_for_profile(rules: list[AuditRule], profile_path: Path) -> list[AuditRule]:
-    if not profile_path.is_file():
-        raise typer.BadParameter(f"unknown profile: {profile_path.stem}")
-    import yaml
-
-    configured = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
-    ids = set(configured.get("rules", []))
-    return [rule for rule in rules if rule.id in ids]
 
 
 @rules_app.command("list")
@@ -395,7 +390,7 @@ def privileges_sudoers(
     user: Annotated[
         str | None, typer.Option(help="Audit account on the target; defaults to the --ssh user.")
     ] = None,
-    profile: str = "standard",
+    profile: str = "recommended",
     modules: str | None = None,
     ssh: Annotated[
         str | None,

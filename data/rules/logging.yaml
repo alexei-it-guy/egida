@@ -1,0 +1,50 @@
+schema: 2
+rules:
+  - id: logging.audit-package-installed
+    title: Audit framework is installed
+    description: The Linux audit framework records security-relevant kernel events.
+    category: logging
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      - when: [debian, ubuntu]
+        command: dpkg-query -W -f ${Status} -- auditd
+        parse: raw
+        ok_exit_codes: [0, 1]
+        expect: {operator: contains, value: install ok installed}
+      - when: [rhel, fedora]
+        command: rpm -q -- audit
+        parse: exit_code
+        expect: {operator: equals, value: 0}
+      - when: [alpine]
+        command: apk info --exists -- audit
+        parse: exit_code
+        expect: {operator: equals, value: 0}
+    remediation: Install auditd (Debian/Ubuntu), audit (RHEL/Fedora/Alpine).
+    references: [https://man7.org/linux/man-pages/man8/auditd.8.html]
+    tags: [logging, audit, packages]
+    profiles: [recommended, strict]
+
+  - id: logging.auditd-active
+    title: auditd is running
+    description: Audit rules have no effect unless the audit daemon is running.
+    category: logging
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      - when: [debian, ubuntu, rhel, fedora]
+        command: systemctl is-active auditd
+        init: systemd
+        parse: first_line
+        ok_exit_codes: [0, 3, 4]
+        expect: {operator: equals, value: active}
+      - when: [alpine]
+        command: rc-service auditd status
+        init: openrc
+        parse: raw
+        ok_exit_codes: [0, 1, 3]
+        expect: {operator: contains, value: started}
+    remediation: Enable and start the audit daemon.
+    references: [https://man7.org/linux/man-pages/man8/auditd.8.html]
+    tags: [logging, audit]
+    profiles: [recommended, strict]

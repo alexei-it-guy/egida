@@ -1,0 +1,34 @@
+schema: 2
+rules:
+  - id: users.uid-zero-accounts
+    title: Only root has UID 0
+    description: >-
+      Any other account with UID 0 is a full administrator that is easy to overlook.
+    category: users
+    severity: critical
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: getent passwd
+      parse: table
+      args:
+        separator: ":"
+        columns: [name, password, uid, gid, gecos, home, shell]
+      expect: {where: {uid: "0"}, field: name, operator: all_in, value: [root]}
+    remediation: Review every UID 0 account other than root and remove or renumber it.
+    references: [https://man7.org/linux/man-pages/man5/passwd.5.html]
+    tags: [users, privileges]
+    profiles: [essential, recommended, strict]
+
+  - id: users.privileged-groups
+    title: Privileged group membership is reviewed
+    description: Members of sudo, wheel and adm can administer or read logs of the host.
+    category: users
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: getent group
+      collect: true
+    remediation: Remove accounts that no longer need administrative groups.
+    references: [https://man7.org/linux/man-pages/man5/group.5.html]
+    tags: [users, privileges]
+    profiles: [recommended, strict]

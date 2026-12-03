@@ -1,0 +1,68 @@
+schema: 2
+rules:
+  - id: network.firewall-active
+    title: Host firewall is active
+    description: >-
+      A host firewall limits exposure when a service is started or bound by mistake.
+    category: network
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    check:
+      - when: [debian, ubuntu]
+        command: ufw status
+        parse: raw
+        expect: {operator: contains, value: "Status: active"}
+        fallback:
+          command: nft list ruleset
+          parse: raw
+          expect: {operator: regex, value: "hook input"}
+          note: UFW not available; evaluated from the nftables ruleset
+          fallback:
+            command: iptables -S
+            parse: lines
+            expect: {operator: any_regex, value: ["^-P INPUT (DROP|REJECT)"]}
+            note: evaluated from the iptables default INPUT policy
+      - when: [rhel, fedora]
+        command: firewall-cmd --state
+        parse: raw
+        ok_exit_codes: [0, 252]
+        expect: {operator: equals, value: running}
+        fallback:
+          command: nft list ruleset
+          parse: raw
+          expect: {operator: regex, value: "hook input"}
+          note: firewalld not available; evaluated from the nftables ruleset
+      - when: [alpine]
+        command: nft list ruleset
+        parse: raw
+        expect: {operator: regex, value: "hook input"}
+        fallback:
+          command: iptables -S
+          parse: lines
+          expect: {operator: any_regex, value: ["^-P INPUT (DROP|REJECT)"]}
+          note: evaluated from the iptables default INPUT policy
+    remediation: Enable the distribution firewall with a default-deny inbound policy.
+    references:
+      - https://manpages.ubuntu.com/manpages/noble/man8/ufw.8.html
+      - https://firewalld.org/documentation/
+    tags: [network, firewall]
+    profiles: [essential, recommended, strict]
+    flags: {affects_ssh: true}
+
+  - id: network.listening-ports
+    title: Listening network ports are reviewed
+    description: Every listening socket is a service someone may reach.
+    category: network
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: ss -lntu
+      collect: true
+      fallback:
+        command: netstat -lntu
+        collect: true
+    remediation: Stop or bind to localhost every service that does not need to be reachable.
+    references: [https://man7.org/linux/man-pages/man8/ss.8.html]
+    tags: [network, exposure]
+    profiles: [recommended, strict]

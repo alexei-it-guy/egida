@@ -10,7 +10,7 @@ import shlex
 from egida import __version__
 from egida.core.engine import commands_for
 from egida.core.models import AuditRule, PrivilegeLevel, TargetFacts
-from egida.execution.command import executable_of
+from egida.rules.whitelist import program_of
 
 ALIAS = "EGIDA_AUDIT"
 
@@ -19,6 +19,8 @@ DEFAULT_TOOL_PATHS = {
     "auditctl": "/usr/sbin/auditctl",
     "cat": "/usr/bin/cat",
     "dpkg-query": "/usr/bin/dpkg-query",
+    "find": "/usr/bin/find",
+    "findmnt": "/usr/bin/findmnt",
     "getent": "/usr/bin/getent",
     "iptables": "/usr/sbin/iptables",
     "journalctl": "/usr/bin/journalctl",
@@ -38,13 +40,18 @@ _USER = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}\$?$")
 _SUDOERS_SPECIAL = re.compile(r"([\\,:=])")
 
 
+#: Without discovery, the allowlist targets Debian/Ubuntu, matching DEFAULT_TOOL_PATHS.
+DEFAULT_FACTS = TargetFacts(distribution_id="debian")
+
+
 def privileged_commands(rules: list[AuditRule], facts: TargetFacts | None = None) -> list[str]:
+    facts = facts or DEFAULT_FACTS
     commands: list[str] = []
     for rule in rules:
         if rule.required_privilege not in {PrivilegeLevel.SUDO, PrivilegeLevel.ROOT}:
             continue
         for command in commands_for(rule, facts):
-            if facts is not None and not facts.has_tool(executable_of(command)):
+            if not facts.has_tool(program_of(command)):
                 continue
             if command not in commands:
                 commands.append(command)

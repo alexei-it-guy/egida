@@ -1,25 +1,12 @@
-"""Trusted command identifiers shared by execution handlers.
+"""Fixed commands used outside the rule catalogue (target discovery).
 
-Every entry is a fixed, read-only command. Rules may reference these keys but never supply
-their own executable, arguments, or shell syntax.
+Rule commands live in :mod:`egida.rules.whitelist`; these discovery commands are fixed
+strings with no parameters.
 """
 
-TOOL_DIRECTORIES = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+from egida.rules.whitelist import WHITELIST
 
-TRUSTED_COMMANDS = {
-    "aslr": "cat /proc/sys/kernel/randomize_va_space",
-    "auditd": "systemctl is-active auditd",
-    "kernel": "uname -r",
-    "firewall_ufw": "ufw status",
-    "firewall_nft": "nft list ruleset",
-    "firewall_iptables": "iptables -S",
-    "listening_ports": "ss -lntu",
-    "listening_ports_netstat": "netstat -lntu",
-    "passwd_database": "getent passwd",
-    "group_database": "getent group",
-    "ssh_config_effective": "sshd -T",
-    "ssh_config_file": "cat -- /etc/ssh/sshd_config",
-}
+TOOL_DIRECTORIES = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
 
 # Discovery commands run once, unprivileged, before any rule.
 DISCOVERY_COMMANDS = {
@@ -31,39 +18,23 @@ DISCOVERY_COMMANDS = {
     "hostname": "uname -n",
     "tool_inventory": "ls -1 -- " + " ".join(TOOL_DIRECTORIES),
     "systemd_runtime": "test -d /run/systemd/system",
+    "openrc_runtime": "test -d /run/openrc",
     "virtualization": "systemd-detect-virt",
 }
 
-# Tools whose presence is recorded in the target facts and checked before running handlers.
+# Tools whose presence is recorded in the target facts and checked before running a rule:
+# every program of the whitelist plus a few that describe the host.
 KNOWN_TOOLS = frozenset(
-    {
+    {spec.program for spec in WHITELIST}
+    | {
         "apk",
-        "auditctl",
-        "cat",
         "dnf",
+        "doas",
         "dpkg-query",
-        "getent",
-        "id",
-        "iptables",
         "journalctl",
-        "netstat",
-        "nft",
         "rpm",
-        "ss",
-        "sshd",
-        "stat",
         "sudo",
-        "sysctl",
-        "systemctl",
         "systemd-detect-virt",
-        "test",
-        "ufw",
-        "uname",
         "yum",
     }
 )
-
-
-def executable_of(command: str) -> str:
-    """Return the program name of a trusted command (its first token)."""
-    return command.split(maxsplit=1)[0]

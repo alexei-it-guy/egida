@@ -1,0 +1,4 @@
+name: strict
+description: The whole catalogue; may affect services and needs review.
+extends: recommended
+select: strict

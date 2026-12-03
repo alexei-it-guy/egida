@@ -1,70 +1,94 @@
+"""Load and validate the rule catalogue (schema v2).
+
+Every problem is reported when the catalogue is loaded, never on a target: an unknown
+parser or operator, an invalid regex, or a command outside the read-only whitelist makes
+the whole catalogue fail with the file and rule that caused it.
+"""
+
 import re
 from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 
-from egida.core.models import AuditRule
+from egida.core.exceptions import RuleValidationError
+from egida.core.models import AuditRule, Check
+from egida.rules.expect import OPERATORS, REGEX_OPERATORS
+from egida.rules.parsers import PARSERS
+from egida.rules.whitelist import is_allowed
 
-ALLOWED_CHECKS = {
-    "file_exists",
-    "file_permissions",
-    "file_content",
-    "command_output",
-    "collection",
-    "service_status",
-    "package_installed",
-    "sysctl_value",
-    "ssh_config",
-}
+SCHEMA_VERSION = 2
+
+
+def validate_check(rule_id: str, check: Check) -> None:
+    for item in check.chain():
+        if not is_allowed(item.command):
+            raise RuleValidationError(
+                f"{rule_id}: command is not in the read-only whitelist: {item.command!r}"
+            )
+        if item.parse not in PARSERS:
+            raise RuleValidationError(f"{rule_id}: unknown parser {item.parse!r}")
+        expect = item.expect
+        if expect is None:
+            continue
+        if expect.operator not in OPERATORS:
+            raise RuleValidationError(f"{rule_id}: unknown operator {expect.operator!r}")
+        if expect.key is not None and item.parse != "key_value":
+            raise RuleValidationError(f"{rule_id}: expect.key requires parse: key_value")
+        if (expect.where is not None or expect.field is not None) and item.parse != "table":
+            raise RuleValidationError(f"{rule_id}: expect.where/field require parse: table")
+        if item.parse == "table" and not item.args.get("columns"):
+            raise RuleValidationError(f"{rule_id}: parse: table requires args.columns")
+        if expect.operator in REGEX_OPERATORS:
+            patterns = expect.value if isinstance(expect.value, list) else [expect.value]
+            for pattern in patterns:
+                try:
+                    re.compile(str(pattern))
+                except re.error as exc:
+                    raise RuleValidationError(
+                        f"{rule_id}: invalid regex pattern {pattern!r}: {exc}"
+                    ) from exc
+
+
+def validate_rule(rule: AuditRule) -> AuditRule:
+    for check in rule.check:
+        validate_check(rule.id, check)
+    return rule
+
+
+def _entries(path: Path) -> list[Any]:
+    raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, dict):
+        version = raw.get("schema", SCHEMA_VERSION)
+        if version != SCHEMA_VERSION:
+            raise RuleValidationError(f"{path}: unsupported rule schema {version}")
+        entries = raw.get("rules", [])
+        if isinstance(entries, list):
+            return entries
+    raise RuleValidationError(f"{path}: expected a list of rules")
 
 
 def load_rules(directory: Path) -> list[AuditRule]:
     rules: list[AuditRule] = []
+    seen: dict[str, Path] = {}
     for path in sorted(directory.rglob("*.yaml")):
-        raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
-        entries = raw if isinstance(raw, list) else raw.get("rules", [])
-        for item in entries:
-            rule = AuditRule.model_validate(_normalize_rule(item))
-            if rule.check_type not in ALLOWED_CHECKS:
-                raise ValueError(f"unsupported check type: {rule.check_type}")
-            if rule.check_type == "command_output" and "command_key" not in rule.parameters:
-                raise ValueError(f"{rule.id}: command_output requires a trusted command_key")
-            file_check = rule.check_type in {"file_exists", "file_permissions", "file_content"}
-            if file_check and not rule.parameters.get("path"):
-                raise ValueError(f"{rule.id}: file checks require path")
-            if rule.check_type == "ssh_config" and not rule.parameters.get("key"):
-                raise ValueError(f"{rule.id}: ssh_config requires key")
-            if rule.check_type == "collection":
-                if not rule.parameters.get("command_key") and not rule.parameters.get("path"):
-                    raise ValueError(f"{rule.id}: collection requires command_key or path")
-            if rule.operator == "regex":
-                for pattern in rule.expected_values:
-                    try:
-                        re.compile(str(pattern))
-                    except re.error as exc:
-                        raise ValueError(f"{rule.id}: invalid regex pattern: {exc}") from exc
+        for item in _entries(path):
+            try:
+                rule = validate_rule(AuditRule.model_validate(item))
+            except ValidationError as exc:
+                rule_id = item.get("id", "?") if isinstance(item, dict) else "?"
+                raise RuleValidationError(f"{path}: rule {rule_id}: {exc}") from exc
+            except RuleValidationError as exc:
+                raise RuleValidationError(f"{path}: {exc}") from exc
+            if rule.id in seen:
+                raise RuleValidationError(
+                    f"{path}: duplicate rule id {rule.id} (also in {seen[rule.id]})"
+                )
+            seen[rule.id] = path
             rules.append(rule)
     return rules
-
-
-def _normalize_rule(item: dict[str, Any]) -> dict[str, Any]:
-    """Accept the legacy EGIDA shape and the progressive-privilege shape."""
-    normalized = dict(item)
-    check = normalized.pop("check", None)
-    if isinstance(check, dict):
-        normalized["check_type"] = check.get("type")
-        parameters = dict(normalized.get("parameters", {}))
-        parameters.update({key: value for key, value in check.items() if key != "type"})
-        normalized["parameters"] = parameters
-        normalized.setdefault("expected_values", check.get("expected", []))
-        if "operator" in check:
-            normalized["operator"] = check["operator"]
-    remediation = normalized.pop("remediation", None)
-    if isinstance(remediation, dict):
-        normalized.setdefault("remediation_recommendation", remediation.get("description", ""))
-    if "platforms" in normalized and "supported_distributions" not in normalized:
-        normalized["supported_distributions"] = normalized["platforms"]
-    if "distribution" in normalized and not normalized.get("supported_distributions"):
-        normalized["supported_distributions"] = [normalized["distribution"]]
-    return normalized

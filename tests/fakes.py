@@ -1,7 +1,9 @@
 """Test doubles that emulate a remote Linux host behind the Executor interface."""
 
 from collections.abc import Awaitable, Callable
+from typing import Any
 
+from egida.core.models import AuditRule, PrivilegeLevel
 from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult, Executor
 from egida.privileges.sudo import NONINTERACTIVE_PREFIX, PASSWORD_PREFIX
 
@@ -103,3 +105,33 @@ def returns[T](value: Callable[[], T]) -> Callable[[], Awaitable[T]]:
         return value()
 
     return wrapper
+
+
+ASLR_COMMAND = "cat -- /proc/sys/kernel/randomize_va_space"
+
+
+def make_rule(
+    rule_id: str = "test.rule",
+    *,
+    command: str = ASLR_COMMAND,
+    expect: dict[str, Any] | None = None,
+    privilege: PrivilegeLevel = PrivilegeLevel.NONE,
+    check: dict[str, Any] | list[dict[str, Any]] | None = None,
+    **fields: Any,
+) -> AuditRule:
+    """A catalogue rule built in code; defaults to the ASLR check."""
+    values: dict[str, Any] = {
+        "id": rule_id,
+        "title": rule_id,
+        "category": rule_id.split(".")[0],
+        "severity": "high",
+        "privilege": privilege,
+        "check": check
+        or {
+            "command": command,
+            "parse": "raw",
+            "expect": expect or {"operator": "equals", "value": "2"},
+        },
+    }
+    values.update(fields)
+    return AuditRule.model_validate(values)

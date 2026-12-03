@@ -124,6 +124,8 @@ async def discover(executor: Executor) -> TargetFacts:
 
     if results["systemd_runtime"].return_code == 0:
         facts.init_system = "systemd"
+    elif results["openrc_runtime"].return_code == 0:
+        facts.init_system = "openrc"
     elif results["systemd_runtime"].return_code == 1:
         facts.init_system = "other"
 

@@ -1,0 +1,81 @@
+schema: 2
+rules:
+  - id: ssh.root-login-disabled
+    title: SSH root login is disabled
+    description: >-
+      Direct root logins remove accountability and are the main target of brute-force
+      attacks. Administrators should log in as themselves and elevate with sudo.
+    category: ssh
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: permitrootlogin, operator: equals, value: "no"}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        parse: key_value
+        expect: {key: permitrootlogin, operator: equals, value: "no"}
+        note: read from sshd_config; Include and Match blocks were not resolved
+    remediation: Set PermitRootLogin no once an administrator account with SSH access exists.
+    references: [https://man.openbsd.org/sshd_config#PermitRootLogin]
+    tags: [ssh, authentication]
+    profiles: [essential, recommended, strict]
+    flags: {affects_ssh: true}
+    preconditions: [admin_user_verified]
+
+  - id: ssh.password-authentication-disabled
+    title: SSH password authentication is disabled
+    description: >-
+      Password logins can be guessed or reused from leaks; public keys cannot.
+    category: ssh
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: passwordauthentication, operator: equals, value: "no"}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        parse: key_value
+        expect: {key: passwordauthentication, operator: equals, value: "no"}
+        note: read from sshd_config; Include and Match blocks were not resolved
+    remediation: Set PasswordAuthentication no after every administrator has a working key.
+    references: [https://man.openbsd.org/sshd_config#PasswordAuthentication]
+    tags: [ssh, authentication]
+    profiles: [recommended, strict]
+    flags: {affects_ssh: true}
+    preconditions: [admin_has_key]
+
+  - id: ssh.openssh-server-package-installed
+    title: OpenSSH server package is installed
+    description: Confirms which SSH server is in use before SSH controls are evaluated.
+    category: ssh
+    severity: info
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    optional: true
+    check:
+      - when: [debian, ubuntu]
+        command: dpkg-query -W -f ${Status} -- openssh-server
+        parse: raw
+        ok_exit_codes: [0, 1]
+        expect: {operator: contains, value: install ok installed}
+      - when: [rhel, fedora]
+        command: rpm -q -- openssh-server
+        parse: exit_code
+        expect: {operator: equals, value: 0}
+      - when: [alpine]
+        command: apk info --exists -- openssh-server
+        parse: exit_code
+        expect: {operator: equals, value: 0}
+    references: [https://www.openssh.com/]
+    tags: [ssh, packages]
+    profiles: [recommended, strict]

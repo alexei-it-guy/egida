@@ -1,140 +1,39 @@
-import re
-import shlex
-from decimal import Decimal, InvalidOperation
+"""Rule evaluation: run a whitelisted command, parse its output, compare it.
 
-from egida.core.models import AuditResult, AuditRule, PrivilegeLevel, ResultStatus, TargetFacts
+The engine knows nothing about individual rules. It picks the check variant for the
+target, walks its fallback chain, and maps every way a command can go wrong to a status
+that never claims more than was verified: only a completed command whose output does
+not satisfy ``expect`` is FAIL.
+"""
+
+from egida.core.models import (
+    AuditResult,
+    AuditRule,
+    Check,
+    PrivilegeLevel,
+    ResultStatus,
+    TargetFacts,
+)
 from egida.evidence.sanitizer import sanitize
 from egida.execution.base import EXIT_COMMAND_NOT_EXECUTABLE, ExecutionResult, Executor
-from egida.execution.command import TRUSTED_COMMANDS, executable_of
+from egida.rules.expect import ExpectError, compare, select
+from egida.rules.parsers import ParseError, parse
+from egida.rules.whitelist import is_allowed, program_of
 
 MAX_EVIDENCE = 4000
-FIREWALL_COMMAND_KEYS = ("firewall_ufw", "firewall_nft", "firewall_iptables")
-
-
-def _quoted(rule: AuditRule, name: str) -> str:
-    return shlex.quote(str(rule.parameters.get(name, "")))
 
 
 def commands_for(rule: AuditRule, facts: TargetFacts | None = None) -> list[str]:
-    """Fixed read-only commands a rule may run; also used to build sudoers allowlists."""
-    return _commands_for(rule, facts)
-
-
-def _commands_for(rule: AuditRule, facts: TargetFacts | None) -> list[str]:
-    params = rule.parameters
-    if rule.check_type == "collection":
-        if "command_key" in params:
-            command = TRUSTED_COMMANDS.get(str(params["command_key"]))
-            return [command] if command else []
-        if params.get("path"):
-            return [f"cat -- {_quoted(rule, 'path')}"]
-        return []
-    if rule.check_type == "command_output":
-        key = str(params.get("command_key", ""))
-        if key == "firewall":
-            return [TRUSTED_COMMANDS[item] for item in FIREWALL_COMMAND_KEYS]
-        if key == "listening_ports":
-            if (
-                facts is not None
-                and facts.tools_probed
-                and not facts.has_tool("ss")
-                and facts.has_tool("netstat")
-            ):
-                return [TRUSTED_COMMANDS["listening_ports_netstat"]]
-        command = TRUSTED_COMMANDS.get(key)
-        return [command] if command else []
-    if rule.check_type == "file_exists":
-        return [f"test -e {_quoted(rule, 'path')}"]
-    if rule.check_type == "file_permissions":
-        return [f"stat -c %a -- {_quoted(rule, 'path')}"]
-    if rule.check_type == "file_content":
-        return [f"cat -- {_quoted(rule, 'path')}"]
-    if rule.check_type == "service_status":
-        return [f"systemctl is-active {_quoted(rule, 'service')}"]
-    if rule.check_type == "package_installed":
-        package = _quoted(rule, "package")
-        if facts is not None:
-            if facts.package_manager == "rpm":
-                return [f"rpm -q -- {package}"]
-            if facts.package_manager == "apk":
-                return [f"apk info --exists -- {package}"]
-            if facts.package_manager not in {None, "dpkg"}:
-                return []
-        return [f"dpkg-query -W -f '${{Status}}' -- {package}"]
-    if rule.check_type == "sysctl_value":
-        return [f"sysctl -n {_quoted(rule, 'key')}"]
-    if rule.check_type == "ssh_config":
-        return [
-            TRUSTED_COMMANDS["ssh_config_effective"],
-            TRUSTED_COMMANDS["ssh_config_file"],
-        ]
-    return []
-
-
-def _matches(rule: AuditRule, output: str, return_code: int | None) -> bool:
-    if rule.check_type == "file_exists":
-        return return_code == 0
-    if rule.check_type == "package_installed":
-        return return_code == 0
-    if rule.check_type == "ssh_config":
-        key = str(rule.parameters.get("key", "")).lower()
-        ssh_expected = str(rule.parameters.get("expected", "")).lower()
-        return any(line.lower().split() == [key, ssh_expected] for line in output.splitlines())
-    text = output.strip()
-    values = [str(value) for value in rule.expected_values]
-    if rule.operator == "equals":
-        return text in values
-    if rule.operator == "not_equals":
-        return text not in values
-    if rule.operator == "contains":
-        return any(value in text for value in values)
-    if rule.operator == "not_contains":
-        return all(value not in text for value in values)
-    if rule.operator == "in":
-        return text in values
-    if rule.operator == "not_in":
-        return text not in values
-    if rule.operator == "regex":
-        try:
-            return any(re.search(pattern, text) is not None for pattern in values)
-        except re.error:
-            return False
-    return _matches_numeric(text, values, rule.operator)
-
-
-def _matches_numeric(text: str, expected: list[str], operator: str) -> bool:
-    if operator not in {"numeric_gt", "numeric_gte", "numeric_lt", "numeric_lte"}:
-        return False
-    try:
-        actual = Decimal(text)
-        limits = [Decimal(value) for value in expected]
-    except (InvalidOperation, ValueError):
-        return False
-    comparisons = {
-        "numeric_gt": lambda actual, limit: actual > limit,
-        "numeric_gte": lambda actual, limit: actual >= limit,
-        "numeric_lt": lambda actual, limit: actual < limit,
-        "numeric_lte": lambda actual, limit: actual <= limit,
-    }
-    return any(comparisons[operator](actual, limit) for limit in limits)
-
-
-def _evidence(rule: AuditRule, output: str) -> str:
-    """Keep only what a reviewer needs and never keep secrets."""
-    text = output.strip()
-    if rule.check_type == "file_content":
-        expected = [str(value) for value in rule.expected_values]
-        lines = [line for line in text.splitlines() if any(value in line for value in expected)]
-        text = "\n".join(lines) if lines else "(no matching lines)"
-    elif rule.check_type == "ssh_config":
-        key = str(rule.parameters.get("key", "")).lower()
-        lines = [
-            line.strip()
-            for line in text.splitlines()
-            if line.strip().lstrip("#").strip().lower().split()[:1] == [key]
-        ]
-        text = "\n".join(lines) if lines else f"{rule.parameters.get('key')} is not set"
-    return sanitize(text)[:MAX_EVIDENCE]
+    """Every command a rule may run on this target; used to build sudoers allowlists."""
+    variants = [rule.variant_for(facts)] if facts is not None else rule.check
+    commands: list[str] = []
+    for variant in variants:
+        if variant is None:
+            continue
+        for check in variant.chain():
+            if check.command not in commands:
+                commands.append(check.command)
+    return commands
 
 
 def _result(
@@ -150,25 +49,33 @@ def _result(
         rule_id=rule.id,
         status=status,
         privilege_level=level,
-        evidence=evidence,
+        evidence=sanitize(evidence.strip())[:MAX_EVIDENCE],
         error=sanitize(error) if error else None,
         limitation=limitation,
     )
 
 
 def _unavailable(rule: AuditRule, level: PrivilegeLevel, reason: str) -> AuditResult:
-    if rule.parameters.get("optional"):
-        return _result(rule, ResultStatus.NOT_APPLICABLE, level, error=reason)
-    return _result(rule, ResultStatus.ERROR, level, error=reason)
+    status = ResultStatus.NOT_APPLICABLE if rule.optional else ResultStatus.ERROR
+    return _result(rule, status, level, error=reason)
 
 
-async def _run_first_available(commands: list[str], executor: Executor) -> ExecutionResult:
-    result = await executor.run(commands[0])
-    for command in commands[1:]:
-        if result.return_code == 0:
-            break
-        result = await executor.run(command)
-    return result
+def _first_stderr_line(result: ExecutionResult, default: str) -> str:
+    text = result.stderr.strip()
+    return text.splitlines()[0] if text else default
+
+
+def _evidence(check: Check, selected: object, stdout: str) -> str:
+    expect = check.expect
+    if expect is not None and expect.key is not None:
+        return f"{expect.key} {selected}" if selected is not None else f"{expect.key} is not set"
+    if expect is not None and (expect.where is not None or expect.field is not None):
+        if isinstance(selected, list):
+            items = [
+                item if isinstance(item, str) else " ".join(item.values()) for item in selected
+            ]
+            return "\n".join(items) if items else "(no matching entries)"
+    return stdout.strip()
 
 
 async def evaluate(
@@ -179,7 +86,7 @@ async def evaluate(
 ) -> AuditResult:
     limitation: str | None = None
     if facts is not None:
-        supported = facts.matches_distribution(rule.supported_distributions)
+        supported = facts.matches_distribution(rule.distributions)
         if supported is False:
             return _result(
                 rule,
@@ -189,121 +96,148 @@ async def evaluate(
             )
         if supported is None:
             limitation = "target distribution could not be identified"
-        if rule.check_type == "service_status" and facts.init_system == "other":
-            return _result(
-                rule,
-                ResultStatus.NOT_APPLICABLE,
-                privilege_level,
-                limitation="service status requires systemd",
-            )
 
-    commands = _commands_for(rule, facts)
-    if not commands:
-        if rule.check_type == "collection":
-            if rule.parameters.get("command_key"):
-                return _result(
-                    rule,
-                    ResultStatus.ERROR,
-                    privilege_level,
-                    error="no registered read-only collection command",
-                )
-            return _result(
-                rule,
-                ResultStatus.ERROR,
-                privilege_level,
-                error="collection requires command_key or path",
-            )
-        if rule.check_type == "package_installed" and facts is not None:
-            return _result(
-                rule,
-                ResultStatus.NOT_APPLICABLE,
-                privilege_level,
-                limitation=f"package manager {facts.package_manager} not supported",
-            )
-        return _result(
-            rule, ResultStatus.ERROR, privilege_level, error="no registered read-only handler"
-        )
-
-    if facts is not None:
-        present = [command for command in commands if facts.has_tool(executable_of(command))]
-        if not present:
-            missing = ", ".join(sorted({executable_of(command) for command in commands}))
-            return _unavailable(
-                rule, privilege_level, f"required tool not available on target: {missing}"
-            )
-        commands = present
-
-    result = await _run_first_available(commands, executor)
-    if result.timed_out:
-        return _result(rule, ResultStatus.ERROR, privilege_level, error="timed out")
-    if result.transport_error:
-        return _result(rule, ResultStatus.ERROR, privilege_level, error=result.transport_error)
-    if result.privilege_denied:
-        return _result(
-            rule,
-            ResultStatus.NOT_CHECKED,
-            privilege_level,
-            error=result.stderr.strip().splitlines()[0]
-            if result.stderr.strip()
-            else "sudo refused the command",
-            limitation="sudo did not authorize this command",
-        )
-    if result.unavailable:
-        return _unavailable(
-            rule, privilege_level, result.stderr.strip() or "command not available on target"
-        )
-    if result.return_code is None:
-        return _result(
-            rule,
-            ResultStatus.ERROR,
-            privilege_level,
-            error=result.stderr.strip() or "command could not be executed",
-        )
-    if result.return_code == EXIT_COMMAND_NOT_EXECUTABLE:
-        return _result(
-            rule,
-            ResultStatus.ERROR,
-            privilege_level,
-            error="command could not be executed (permission denied)",
-        )
-    if result.return_code != 0 and rule.parameters.get("optional"):
+    variant = rule.variant_for(facts)
+    if variant is None:
         return _result(
             rule,
             ResultStatus.NOT_APPLICABLE,
             privilege_level,
-            evidence=sanitize(result.stderr.strip())[:MAX_EVIDENCE],
-            limitation=limitation,
+            limitation="no check variant for this distribution",
         )
-    if rule.check_type == "collection":
-        if result.return_code != 0:
+
+    chain = variant.chain()
+    for position, check in enumerate(chain):
+        last = position == len(chain) - 1
+        if not is_allowed(check.command):
+            # The loader rejects these; this guards rules built in code.
             return _result(
                 rule,
                 ResultStatus.ERROR,
                 privilege_level,
-                error=(
-                    result.stderr.strip()
-                    or f"collection failed with exit code {result.return_code}"
-                ),
-                limitation=limitation,
+                error=f"command is not in the read-only whitelist: {check.command}",
             )
+        if (
+            facts is not None
+            and check.init is not None
+            and facts.init_system not in {"unknown", check.init}
+        ):
+            return _result(
+                rule,
+                ResultStatus.NOT_APPLICABLE,
+                privilege_level,
+                limitation=f"requires {check.init}; target uses {facts.init_system}",
+            )
+        program = program_of(check.command)
+        if facts is not None and not facts.has_tool(program):
+            if check.if_missing == "not_applicable":
+                return _result(
+                    rule,
+                    ResultStatus.NOT_APPLICABLE,
+                    privilege_level,
+                    limitation=f"{program} is not installed on the target",
+                )
+            if not last:
+                continue
+            return _unavailable(
+                rule, privilege_level, f"required tool not available on target: {program}"
+            )
+
+        result = await executor.run(check.command)
+        if result.timed_out:
+            return _result(rule, ResultStatus.ERROR, privilege_level, error="timed out")
+        if result.transport_error:
+            return _result(rule, ResultStatus.ERROR, privilege_level, error=result.transport_error)
+        if result.privilege_denied:
+            return _result(
+                rule,
+                ResultStatus.NOT_CHECKED,
+                privilege_level,
+                error=_first_stderr_line(result, "sudo refused the command"),
+                limitation="sudo did not authorize this command",
+            )
+        if result.unavailable:
+            if check.if_missing == "not_applicable":
+                return _result(
+                    rule,
+                    ResultStatus.NOT_APPLICABLE,
+                    privilege_level,
+                    limitation=f"{program} is not installed on the target",
+                )
+            if not last:
+                continue
+            return _unavailable(
+                rule, privilege_level, _first_stderr_line(result, "command not available")
+            )
+        if result.return_code is None:
+            return _result(
+                rule,
+                ResultStatus.ERROR,
+                privilege_level,
+                error=_first_stderr_line(result, "command could not be executed"),
+            )
+        if result.return_code == EXIT_COMMAND_NOT_EXECUTABLE:
+            return _result(
+                rule,
+                ResultStatus.ERROR,
+                privilege_level,
+                error="command could not be executed (permission denied)",
+            )
+        if result.return_code in check.not_applicable_exit_codes:
+            return _result(
+                rule,
+                ResultStatus.NOT_APPLICABLE,
+                privilege_level,
+                evidence=result.stderr.strip() or result.stdout.strip(),
+                limitation=check.note or limitation,
+            )
+        if check.parse != "exit_code" and result.return_code not in check.ok_exit_codes:
+            if not last:
+                continue
+            return _result(
+                rule,
+                ResultStatus.ERROR,
+                privilege_level,
+                error=_first_stderr_line(
+                    result, f"command failed with exit code {result.return_code}"
+                ),
+            )
+        return _judge(rule, check, result, privilege_level, check.note or limitation)
+
+    raise AssertionError("unreachable: the last check always returns")  # pragma: no cover
+
+
+def _judge(
+    rule: AuditRule,
+    check: Check,
+    result: ExecutionResult,
+    level: PrivilegeLevel,
+    limitation: str | None,
+) -> AuditResult:
+    if check.collect:
         return _result(
             rule,
-            ResultStatus.PASS,
-            privilege_level,
-            evidence=_evidence(rule, result.stdout),
-            limitation="collection-only; no compliance assertion",
+            ResultStatus.MANUAL,
+            level,
+            evidence=result.stdout,
+            limitation=limitation or "collected for review; no automatic verdict",
         )
-    status = (
-        ResultStatus.PASS
-        if _matches(rule, result.stdout.strip(), result.return_code)
-        else ResultStatus.FAIL
-    )
-    if rule.check_type == "ssh_config" and executable_of(result.command) == "sshd":
-        limitation = "evaluated against effective sshd configuration"
+    expect = check.expect
+    assert expect is not None  # guaranteed by Check validation
+    try:
+        value = parse(check.parse, result.stdout, result.return_code, check.args)
+        selected = select(value, key=expect.key, where=expect.where, field=expect.field)
+        if selected is None:
+            status = ResultStatus.PASS if expect.missing == "pass" else ResultStatus.FAIL
+        else:
+            passed = compare(selected, expect.operator, expect.value)
+            status = ResultStatus.PASS if passed else ResultStatus.FAIL
+    except (ParseError, ExpectError) as exc:
+        return _result(rule, ResultStatus.ERROR, level, error=f"rule evaluation failed: {exc}")
     return _result(
         rule,
         status,
-        privilege_level,
-        evidence=_evidence(rule, result.stdout),
+        level,
+        evidence=_evidence(check, selected, result.stdout),
         limitation=limitation,
     )

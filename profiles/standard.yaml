@@ -1,2 +1,3 @@
 name: standard
-rules: [ssh.root-login-disabled, ssh.password-authentication-disabled, ssh.openssh-server-package-installed, kernel.aslr-enabled, users.uid-zero-accounts, users.privileged-groups, network.firewall-active, network.firewalld-active, network.listening-ports, logging.auditd-active, logging.audit-package-installed, filesystem.shadow-metadata]
+description: Kept for compatibility; the full current catalogue.
+rules: [ssh.root-login-disabled, ssh.password-authentication-disabled, ssh.openssh-server-package-installed, kernel.aslr-enabled, users.uid-zero-accounts, users.privileged-groups, network.firewall-active, network.listening-ports, logging.auditd-active, logging.audit-package-installed, filesystem.shadow-permissions]

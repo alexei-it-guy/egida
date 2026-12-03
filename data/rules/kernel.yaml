@@ -1,0 +1,23 @@
+schema: 2
+rules:
+  - id: kernel.aslr-enabled
+    title: Address Space Layout Randomization is enabled
+    description: >-
+      Full ASLR (kernel.randomize_va_space = 2) makes memory corruption exploits much
+      harder to write reliably.
+    category: kernel
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n kernel.randomize_va_space
+      parse: raw
+      expect: {operator: equals, value: "2"}
+      fallback:
+        command: cat -- /proc/sys/kernel/randomize_va_space
+        parse: raw
+        expect: {operator: equals, value: "2"}
+    remediation: Set kernel.randomize_va_space = 2 in a sysctl.d drop-in.
+    references: [https://docs.kernel.org/admin-guide/sysctl/kernel.html#randomize-va-space]
+    tags: [kernel, sysctl]
+    profiles: [essential, recommended, strict]
+    fix: {type: sysctl, params: {key: kernel.randomize_va_space, value: "2"}}

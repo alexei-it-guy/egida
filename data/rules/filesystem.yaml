@@ -1,0 +1,19 @@
+schema: 2
+rules:
+  - id: filesystem.shadow-permissions
+    title: /etc/shadow is not readable by other users
+    description: >-
+      /etc/shadow holds password hashes. Only its metadata is inspected; its content is
+      never read.
+    category: filesystem
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: stat -c %a -- /etc/shadow
+      parse: raw
+      expect: {operator: mode_within, value: "640"}
+    remediation: Set the mode of /etc/shadow to 640 or stricter.
+    references: [https://man7.org/linux/man-pages/man5/shadow.5.html]
+    tags: [filesystem, authentication]
+    profiles: [essential, recommended, strict]
+    fix: {type: file_permissions, params: {path: /etc/shadow, mode: "0640"}}

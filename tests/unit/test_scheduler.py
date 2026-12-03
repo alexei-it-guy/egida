@@ -2,7 +2,7 @@ from egida.core.models import AuditRule, PrivilegeLevel, PrivilegeMode, ResultSt
 from egida.core.scheduler import AuditScheduler
 from egida.execution.base import ExecutionResult, Executor
 from egida.privileges.manager import AuthorizationStatus, PrivilegeManager
-from tests.fakes import returns
+from tests.fakes import make_rule, returns
 
 
 class SchedulerExecutor(Executor):
@@ -15,17 +15,7 @@ class SchedulerExecutor(Executor):
 
 
 def _rule(rule_id: str, privilege: PrivilegeLevel) -> AuditRule:
-    return AuditRule(
-        id=rule_id,
-        title=rule_id,
-        category="kernel",
-        severity="low",
-        check_type="command_output",
-        parameters={"command_key": "aslr"},
-        expected_values=["2"],
-        remediation_recommendation="review",
-        required_privilege=privilege,
-    )
+    return make_rule(rule_id, privilege=privilege)
 
 
 async def test_scheduler_runs_unprivileged_and_defers_sudo() -> None:

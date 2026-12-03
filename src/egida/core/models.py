@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TargetKind(StrEnum):
@@ -91,42 +91,133 @@ class TargetFacts(BaseModel):
         return bool(names & {item.lower() for item in supported})
 
 
+class Severity(StrEnum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    INFO = "info"
+
+    @property
+    def weight(self) -> int:
+        """Points in the 0-100 score; info rules do not count."""
+        return {"critical": 10, "high": 6, "medium": 3, "low": 1, "info": 0}[self.value]
+
+
+class Expect(BaseModel):
+    """What the parsed output must satisfy for the rule to pass."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operator: str = "equals"
+    value: Any = None
+    #: Look up one entry of a ``key_value`` result (case-insensitive).
+    key: str | None = None
+    #: Keep only ``table`` rows whose columns equal these values.
+    where: dict[str, Any] | None = None
+    #: Project one column of the remaining ``table`` rows.
+    field: str | None = None
+    #: Outcome when ``key`` is absent from the output.
+    missing: Literal["fail", "pass"] = "fail"
+
+
+class Check(BaseModel):
+    """One whitelisted command, how to parse its output and what to expect."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str
+    parse: str = "raw"
+    args: dict[str, Any] = Field(default_factory=dict)
+    expect: Expect | None = None
+    #: Distribution IDs (or ID_LIKE values) this variant applies to; empty = any.
+    when: list[str] = Field(default_factory=list)
+    #: Evidence only: the result is MANUAL (human review), never PASS or FAIL.
+    collect: bool = False
+    #: Exit codes whose output is meaningful (e.g. 3 for ``systemctl is-active`` on an
+    #: inactive unit). Others mean the command failed; ``exit_code`` parsing accepts all.
+    ok_exit_codes: list[int] = Field(default_factory=lambda: [0])
+    #: Exit codes meaning the control does not apply on this host.
+    not_applicable_exit_codes: list[int] = Field(default_factory=list)
+    #: What a missing program means: try the fallback, or the control does not apply
+    #: (e.g. no sshd binary means there is no SSH server to audit).
+    if_missing: Literal["fallback", "not_applicable"] = "fallback"
+    #: Init system this command needs; on a host known to use another one the result is
+    #: NOT_APPLICABLE instead of a misleading error.
+    init: Literal["systemd", "openrc"] | None = None
+    #: Tried when this command is missing or exits with a code not in ok_exit_codes.
+    fallback: "Check | None" = None
+    #: Shown with the result when this command produced it.
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def needs_expectation(self) -> "Check":
+        if not self.collect and self.expect is None:
+            raise ValueError("a check needs expect unless collect is true")
+        return self
+
+    def chain(self) -> list["Check"]:
+        checks: list[Check] = [self]
+        while checks[-1].fallback is not None:
+            fallback = checks[-1].fallback
+            assert fallback is not None
+            checks.append(fallback)
+        return checks
+
+
 class AuditRule(BaseModel):
+    """A catalogue rule (schema v2): metadata plus one or more check variants."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
     id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]+$")
     title: str
     description: str = ""
     category: str
-    severity: str
-    supported_distributions: list[str] = Field(default_factory=list)
-    check_type: str
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    expected_values: list[Any] = Field(default_factory=list)
-    operator: Literal[
-        "contains",
-        "equals",
-        "not_contains",
-        "not_equals",
-        "in",
-        "not_in",
-        "regex",
-        "numeric_gt",
-        "numeric_gte",
-        "numeric_lt",
-        "numeric_lte",
-    ] = "contains"
-    remediation_recommendation: str = ""
+    severity: Severity
+    distributions: list[str] = Field(default_factory=list)
+    required_privilege: PrivilegeLevel = Field(
+        default=PrivilegeLevel.NONE,
+        validation_alias=AliasChoices("privilege", "required_privilege"),
+    )
+    #: A missing tool or service means NOT_APPLICABLE instead of ERROR.
+    optional: bool = False
+    check: list[Check]
+    remediation: str = ""
     references: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
-    required_privilege: PrivilegeLevel = PrivilegeLevel.NONE
-    platforms: list[str] = Field(default_factory=list)
-    distribution: str | None = None
+    profiles: list[str] = Field(default_factory=list)
+    # Reserved for the remediation engine; validated now so the catalogue stays stable.
+    fix: dict[str, Any] | None = None
+    flags: dict[str, bool] = Field(default_factory=dict)
+    preconditions: list[str] = Field(default_factory=list)
+    conflicts_with_roles: list[str] = Field(default_factory=list)
 
-    @field_validator("check_type")
+    @field_validator("required_privilege", mode="before")
     @classmethod
-    def reject_arbitrary_commands(cls, value: str) -> str:
-        if value in {"shell", "command", "arbitrary_command"}:
-            raise ValueError("arbitrary command checks are forbidden")
+    def upper_privilege(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
+
+    @field_validator("check", mode="before")
+    @classmethod
+    def single_check(cls, value: object) -> object:
+        return [value] if isinstance(value, dict) else value
+
+    @field_validator("check")
+    @classmethod
+    def at_least_one(cls, value: list[Check]) -> list[Check]:
+        if not value:
+            raise ValueError("a rule needs at least one check")
         return value
+
+    def variant_for(self, facts: "TargetFacts | None") -> Check | None:
+        """The first check variant whose ``when`` matches the target."""
+        for check in self.check:
+            if not check.when:
+                return check
+            if facts is not None and facts.matches_distribution(check.when):
+                return check
+        return None
 
 
 class ResultStatus(StrEnum):
@@ -136,6 +227,8 @@ class ResultStatus(StrEnum):
     ERROR = "ERROR"
     NOT_APPLICABLE = "NOT_APPLICABLE"
     NOT_CHECKED = "NOT_CHECKED"
+    #: Evidence was collected for a human to review; no automatic verdict.
+    MANUAL = "MANUAL"
 
 
 class AuditResult(BaseModel):

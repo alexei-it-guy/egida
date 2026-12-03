@@ -1,2 +1,3 @@
 name: basic
-rules: [ssh.root-login-disabled, kernel.aslr-enabled, users.uid-zero-accounts, network.firewall-active, network.firewalld-active]
+description: Kept for compatibility; same as essential.
+rules: [ssh.root-login-disabled, kernel.aslr-enabled, users.uid-zero-accounts, network.firewall-active, filesystem.shadow-permissions]

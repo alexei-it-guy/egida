@@ -8,29 +8,19 @@ from egida.core.models import (
 )
 from egida.core.orchestrator import run_audit
 from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult
-from tests.fakes import FakeHost, ok
+from tests.fakes import FakeHost, make_rule, ok
 
 TARGET = AuditTarget(kind=TargetKind.SSH, host="web01", user="auditor")
 
 
 def _rule(rule_id: str, privilege: PrivilegeLevel = PrivilegeLevel.NONE) -> AuditRule:
-    return AuditRule(
-        id=rule_id,
-        title=rule_id,
-        category="kernel",
-        severity="high",
-        supported_distributions=["debian"],
-        check_type="command_output",
-        parameters={"command_key": "aslr"},
-        expected_values=["2"],
-        required_privilege=privilege,
-    )
+    return make_rule(rule_id, privilege=privilege, distributions=["debian"])
 
 
 def _aslr(value: str = "2") -> dict[str, ExecutionResult]:
     return {
-        "cat /proc/sys/kernel/randomize_va_space": ok(value),
-        "sudo -n -- cat /proc/sys/kernel/randomize_va_space": ok(value),
+        "cat -- /proc/sys/kernel/randomize_va_space": ok(value),
+        "sudo -n -- cat -- /proc/sys/kernel/randomize_va_space": ok(value),
     }
 
 
@@ -64,7 +54,8 @@ async def test_sudo_is_applied_inside_the_environment_prefix() -> None:
     assert report.results[0].status == ResultStatus.PASS
     assert report.results[0].privilege_level == PrivilegeLevel.SUDO
     assert (
-        f"{ENVIRONMENT_PREFIX} sudo -n -- cat /proc/sys/kernel/randomize_va_space" in host.commands
+        f"{ENVIRONMENT_PREFIX} sudo -n -- cat -- /proc/sys/kernel/randomize_va_space"
+        in host.commands
     )
 
 
@@ -106,7 +97,7 @@ async def test_unsupported_remote_distribution_is_not_applicable() -> None:
 async def test_discovery_and_rule_errors_are_listed() -> None:
     host = FakeHost(
         {
-            "cat /proc/sys/kernel/randomize_va_space": ExecutionResult(
+            "cat -- /proc/sys/kernel/randomize_va_space": ExecutionResult(
                 command="", transport_error="SSH channel error: EOFError"
             )
         }

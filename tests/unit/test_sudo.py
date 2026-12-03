@@ -14,11 +14,11 @@ from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult
 from egida.privileges.manager import AuthorizationMethod, AuthorizationStatus, PrivilegeManager
 from egida.privileges.sudo import classify
 from egida.privileges.sudoers import privileged_commands, render_sudoers
-from tests.fakes import FakeHost, ok, refused, returns
+from tests.fakes import FakeHost, make_rule, ok, refused, returns
 
 TARGET = AuditTarget(kind=TargetKind.SSH, host="web01", user="auditor")
 PASSWORD = "correct horse"
-ASLR = "cat /proc/sys/kernel/randomize_va_space"
+ASLR = "cat -- /proc/sys/kernel/randomize_va_space"
 SHADOW = "stat -c %a -- /etc/shadow"
 
 
@@ -26,20 +26,10 @@ def _rule(
     rule_id: str,
     privilege: PrivilegeLevel = PrivilegeLevel.SUDO,
     *,
-    check_type: str = "command_output",
-    parameters: dict[str, object] | None = None,
-    expected: list[str] | None = None,
+    command: str = ASLR,
+    expect: dict[str, object] | None = None,
 ) -> AuditRule:
-    return AuditRule(
-        id=rule_id,
-        title=rule_id,
-        category="kernel",
-        severity="high",
-        check_type=check_type,
-        parameters=parameters or {"command_key": "aslr"},
-        expected_values=expected or ["2"],
-        required_privilege=privilege,
-    )
+    return make_rule(rule_id, privilege=privilege, command=command, expect=expect)
 
 
 def _prompt(monkeypatch: pytest.MonkeyPatch, answer: str = PASSWORD) -> list[str]:
@@ -156,9 +146,8 @@ async def test_allowlist_mode_runs_allowed_commands_and_marks_others_not_checked
     )
     shadow = _rule(
         "filesystem.shadow",
-        check_type="file_permissions",
-        parameters={"path": "/etc/shadow"},
-        expected=["640"],
+        command="stat -c %a -- /etc/shadow",
+        expect={"operator": "mode_within", "value": "640"},
     )
     report = await run_audit(
         TARGET,
@@ -207,10 +196,10 @@ def test_sudoers_contains_only_privileged_commands_with_absolute_paths() -> None
     rules = [
         _rule("kernel.user", PrivilegeLevel.USER),
         _rule("kernel.sudo"),
-        _rule("fs.shadow", check_type="file_permissions", parameters={"path": "/etc/shadow"}),
+        _rule("fs.shadow", command="stat -c %a -- /etc/shadow"),
     ]
     text = render_sudoers("auditor", privileged_commands(rules))
-    assert "/usr/bin/cat /proc/sys/kernel/randomize_va_space" in text
+    assert "/usr/bin/cat -- /proc/sys/kernel/randomize_va_space" in text
     assert "/usr/bin/stat -c %a -- /etc/shadow" in text
     assert "auditor ALL=(root) NOPASSWD: EGIDA_AUDIT" in text
     assert "Defaults!EGIDA_AUDIT !requiretty" in text
@@ -223,7 +212,23 @@ def test_sudoers_uses_discovered_paths_and_installed_firewall_only() -> None:
         available_tools=["nft", "cat"],
         tool_paths={"nft": "/sbin/nft", "cat": "/bin/cat"},
     )
-    firewall = _rule("network.firewall", parameters={"command_key": "firewall"})
+    firewall = make_rule(
+        "network.firewall",
+        privilege=PrivilegeLevel.SUDO,
+        check={
+            "command": "ufw status",
+            "expect": {"operator": "contains", "value": "Status: active"},
+            "fallback": {
+                "command": "nft list ruleset",
+                "expect": {"operator": "regex", "value": "hook input"},
+                "fallback": {
+                    "command": "iptables -S",
+                    "parse": "lines",
+                    "expect": {"operator": "any_regex", "value": ["^-P INPUT DROP"]},
+                },
+            },
+        },
+    )
     text = render_sudoers("auditor", privileged_commands([firewall], facts), facts.tool_paths)
     assert "/sbin/nft list ruleset" in text
     assert "ufw" not in text
@@ -231,7 +236,7 @@ def test_sudoers_uses_discovered_paths_and_installed_firewall_only() -> None:
 
 
 def test_sudoers_escapes_special_characters() -> None:
-    rule = _rule("fs.odd", check_type="file_exists", parameters={"path": "/etc/a,b:c=d"})
+    rule = _rule("fs.odd", command="test -e /etc/a,b:c=d")
     assert "/usr/bin/test -e /etc/a\\,b\\:c\\=d" in render_sudoers(
         "auditor", privileged_commands([rule])
     )
@@ -244,6 +249,6 @@ def test_sudoers_rejects_invalid_user_names(user: str) -> None:
 
 
 def test_sudoers_rejects_arguments_with_whitespace() -> None:
-    rule = _rule("fs.space", check_type="file_exists", parameters={"path": "/etc/with space"})
+    rule = _rule("fs.space", command="test -e '/etc/with space'")
     with pytest.raises(ValueError):
         render_sudoers("auditor", privileged_commands([rule]))
