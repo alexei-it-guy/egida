@@ -260,3 +260,18 @@ async def test_rule_built_in_code_with_unsafe_command_is_error() -> None:
 
 def test_commands_for_lists_the_variant_chain() -> None:
     assert commands_for(SSH_RULE, facts()) == ["sshd -T", "cat -- /etc/ssh/sshd_config"]
+
+
+async def test_commands_are_shell_quoted_for_ssh() -> None:
+    """SSH passes the command line to the remote shell; ${Status} must not expand."""
+    rule = make_rule(
+        check={
+            "command": "dpkg-query -W -f ${Status} -- auditd",
+            "ok_exit_codes": [0, 1],
+            "expect": {"operator": "contains", "value": "install ok installed"},
+        }
+    )
+    executor = Scripted({"dpkg-query -W -f '${Status}' -- auditd": out("install ok installed")})
+    result = await evaluate(rule, executor)
+    assert result.status == ResultStatus.PASS
+    assert executor.commands == ["dpkg-query -W -f '${Status}' -- auditd"]

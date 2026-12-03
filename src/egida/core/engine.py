@@ -18,7 +18,7 @@ from egida.evidence.sanitizer import sanitize
 from egida.execution.base import EXIT_COMMAND_NOT_EXECUTABLE, ExecutionResult, Executor
 from egida.rules.expect import ExpectError, compare, select
 from egida.rules.parsers import ParseError, parse
-from egida.rules.whitelist import is_allowed, program_of
+from egida.rules.whitelist import canonical, is_allowed, program_of
 
 MAX_EVIDENCE = 4000
 
@@ -31,8 +31,9 @@ def commands_for(rule: AuditRule, facts: TargetFacts | None = None) -> list[str]
         if variant is None:
             continue
         for check in variant.chain():
-            if check.command not in commands:
-                commands.append(check.command)
+            command = canonical(check.command)
+            if command not in commands:
+                commands.append(command)
     return commands
 
 
@@ -143,7 +144,7 @@ async def evaluate(
                 rule, privilege_level, f"required tool not available on target: {program}"
             )
 
-        result = await executor.run(check.command)
+        result = await executor.run(canonical(check.command))
         if result.timed_out:
             return _result(rule, ResultStatus.ERROR, privilege_level, error="timed out")
         if result.transport_error:

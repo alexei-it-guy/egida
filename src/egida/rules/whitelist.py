@@ -135,6 +135,15 @@ def is_allowed(command: str) -> bool:
     return match(command) is not None
 
 
+def canonical(command: str) -> str:
+    """The command re-quoted for a POSIX shell.
+
+    SSH hands the command line to the remote login shell, so every argument must be quoted
+    exactly as the whitelist tokenized it (``${Status}`` would otherwise be expanded).
+    """
+    return shlex.join(split(command))
+
+
 def program_of(command: str) -> str:
     """Program name of a command (its first token)."""
     argv = split(command)

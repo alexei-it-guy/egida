@@ -48,8 +48,8 @@ async def test_debian_family() -> None:
         tools,
         {
             "ufw status": ok("Status: active\n"),
-            "dpkg-query -W -f ${Status} -- auditd": ok("install ok installed"),
-            "dpkg-query -W -f ${Status} -- openssh-server": ok("install ok installed"),
+            "dpkg-query -W -f '${Status}' -- auditd": ok("install ok installed"),
+            "dpkg-query -W -f '${Status}' -- openssh-server": ok("install ok installed"),
             "systemctl is-active auditd": ok("active\n"),
             "ss -lntu": ok("tcp LISTEN 0 128 0.0.0.0:22\n"),
         },
