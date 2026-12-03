@@ -1,0 +1,62 @@
+rules:
+  - id: users.uid-zero-accounts
+    title: UID 0 accounts are limited
+    description: The passwd database is collected for review of accounts with UID 0.
+    category: users
+    severity: high
+    supported_distributions: [debian, ubuntu, fedora, rhel, alpine]
+    check_type: command_output
+    parameters: {command_key: passwd_database}
+    expected_values: ["root:x:0:"]
+    remediation_recommendation: Review every non-root UID 0 account through an approved process.
+    references: [https://man7.org/linux/man-pages/man5/passwd.5.html]
+    tags: [users, privileges]
+  - id: users.privileged-groups
+    title: Privileged group membership is reviewable
+    description: Group database evidence is collected for privileged membership review.
+    category: users
+    severity: medium
+    supported_distributions: [debian, ubuntu, fedora, rhel, alpine]
+    check_type: command_output
+    parameters: {command_key: group_database}
+    expected_values: ["sudo:", "adm:", "wheel:"]
+    remediation_recommendation: Review privileged group membership through an approved process.
+    references: [https://man7.org/linux/man-pages/man5/group.5.html]
+    tags: [users, privileges]
+  - id: network.firewall-active
+    title: Host firewall is active
+    description: UFW status is collected when UFW is installed and configured.
+    category: network
+    severity: high
+    supported_distributions: [debian, ubuntu]
+    check_type: command_output
+    parameters: {command_key: firewall, optional: true}
+    expected_values: ["Status: active"]
+    remediation_recommendation: Review host firewall policy through an approved process.
+    references: [https://manpages.ubuntu.com/manpages/jammy/man8/ufw.8.html]
+    tags: [network, firewall]
+  - id: network.listening-ports
+    title: Listening network ports are observable
+    description: Listening TCP and UDP sockets are collected for review.
+    category: network
+    severity: medium
+    supported_distributions: [debian, ubuntu, fedora, rhel, alpine]
+    check_type: command_output
+    parameters: {command_key: listening_ports}
+    expected_values: ["LISTEN"]
+    remediation_recommendation: Review every exposed service through an approved process.
+    references: [https://man7.org/linux/man-pages/man8/ss.8.html]
+    tags: [network, exposure]
+  - id: filesystem.shadow-metadata
+    title: Shadow file metadata is restricted
+    description: Password hashes are never collected; only file mode metadata is inspected.
+    category: filesystem
+    severity: high
+    supported_distributions: [debian, ubuntu, fedora, rhel, alpine]
+    check_type: file_permissions
+    parameters: {path: /etc/shadow, optional: true}
+    expected_values: ["0", "600", "640"]
+    remediation_recommendation: Review /etc/shadow ownership and mode through an approved process.
+    references: [https://man7.org/linux/man-pages/man5/shadow.5.html]
+    tags: [filesystem, authentication]
+    required_privilege: SUDO

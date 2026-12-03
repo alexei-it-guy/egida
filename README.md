@@ -1,0 +1,36 @@
+# EGIDA
+
+EGIDA is a cross-platform, audit-first Linux security auditing framework. It audits local Linux hosts or Linux servers over SSH and stores reports on the administrator workstation. Version 0.1 is read-only and uses progressive privilege auditing: it discovers and audits with the current user first, then requests explicit sudo authorization only for pending controls.
+
+## Installation
+
+```bash
+python -m venv .venv
+. .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+## Usage
+
+```bash
+egida --help
+egida version
+egida system info
+egida audit local
+egida rules list
+egida rules show kernel.aslr-enabled
+egida audit ssh user@example.org --output html --report audit.html
+egida audit ssh user@example.org --known-hosts ./known_hosts --no-agent --output text
+egida audit local --privilege-mode sudo-on-demand --authorize
+egida audit ssh auditor@web01 --privilege-mode sudo-on-demand --authorize --output text
+egida privileges sudoers --ssh auditor@web01 --output egida-audit.sudoers
+egida audit ssh auditor@web01 --privilege-mode restricted-administrator --authorize --non-interactive
+```
+
+SSH host-key checking is mandatory: `~/.ssh/known_hosts` is used by default, unknown hosts and changed keys are rejected, and the verified fingerprint is recorded in the report. Before any rule runs, EGIDA discovers the remote distribution, kernel, UID, and installed tools; rules for other distributions or missing tools are `NOT_APPLICABLE` (optional) or `ERROR`, never `FAIL`. Exit codes are designed for automation: 0 means no FAIL/ERROR, 1 means a failed control, and 2 means an operational error. See `docs/` for architecture, security, development, rules, and roadmap.
+
+## Progressive privilege
+
+The standard-user mode never requests credentials and never runs SUDO/ROOT rules, even when the SSH account is root. `sudo-on-demand` evaluates all unprivileged checks first, reports pending SUDO/ROOT rules, and only authorizes them when `--authorize` is supplied. This explicit authorization is also required when the target account is already root. Missing tools and unavailable optional capabilities are `NOT_APPLICABLE`; denied authorization is `NOT_CHECKED`, never PASS. Passwords are read through a hidden terminal prompt only when non-interactive sudo is unavailable and are not stored or reported.
+
+Over SSH the sudo password is sent only on the channel's stdin and kept in memory for the audit at most. For production servers prefer `restricted-administrator`: generate the allowlist with `egida privileges sudoers`, review it, install it with `visudo`, and audit without any password. Commands sudo refuses are `NOT_CHECKED`.

@@ -1,0 +1,13 @@
+rules:
+  - id: ssh.openssh-server-package-installed
+    title: OpenSSH server package is installed
+    description: Checks for the OpenSSH server package when Alpine uses OpenSSH.
+    category: ssh
+    severity: low
+    supported_distributions: [alpine]
+    check_type: package_installed
+    parameters: {package: openssh-server, optional: true}
+    expected_values: [openssh-server]
+    remediation_recommendation: Review the SSH server package through an approved process.
+    references: [https://wiki.alpinelinux.org/wiki/Setting_up_a_SSH_server]
+    tags: [ssh, packages]

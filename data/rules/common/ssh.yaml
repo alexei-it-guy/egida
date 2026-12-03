@@ -1,0 +1,25 @@
+rules:
+  - id: ssh.root-login-disabled
+    title: SSH root login is disabled
+    description: Root must not authenticate directly over SSH.
+    category: ssh
+    severity: high
+    supported_distributions: [debian, ubuntu, fedora, rhel, alpine]
+    check_type: ssh_config
+    parameters: {key: PermitRootLogin, expected: "no", optional: true}
+    expected_values: [no]
+    remediation_recommendation: Set PermitRootLogin no through an approved process.
+    references: [https://man.openbsd.org/sshd_config]
+    tags: [ssh, authentication]
+  - id: ssh.password-authentication-disabled
+    title: SSH password authentication is disabled
+    description: Password authentication increases brute-force exposure.
+    category: ssh
+    severity: medium
+    supported_distributions: [debian, ubuntu, fedora, rhel, alpine]
+    check_type: ssh_config
+    parameters: {key: PasswordAuthentication, expected: "no", optional: true}
+    expected_values: [no]
+    remediation_recommendation: Use an approved public-key authentication policy.
+    references: [https://man.openbsd.org/sshd_config]
+    tags: [ssh, authentication]

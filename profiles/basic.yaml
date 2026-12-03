@@ -1,0 +1,2 @@
+name: basic
+rules: [ssh.root-login-disabled, kernel.aslr-enabled, users.uid-zero-accounts, network.firewall-active, network.firewalld-active]

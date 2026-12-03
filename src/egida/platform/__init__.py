@@ -1,0 +1,1 @@
+"""Target platform detection."""
