@@ -30,7 +30,7 @@ from egida.reporting.markdown import write_markdown
 from egida.rules.loader import load_rules
 from egida.rules.profiles import rules_for_profile
 
-app = typer.Typer(help="Read-only Linux security auditing.")
+app = typer.Typer(help="EGIDA: Linux server auditing and hardening over SSH.")
 system_app = typer.Typer()
 audit_app = typer.Typer()
 rules_app = typer.Typer()

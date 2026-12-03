@@ -1,45 +1,69 @@
 # Architecture
 
-The CLI delegates to application orchestration, which loads validated YAML rules and evaluates them through typed handlers. Executors are injected behind `Executor`, so local subprocesses and Paramiko SSH sessions share the same engine. Reporting is a pure serialization layer. Architectural changes must be justified here and reviewed for read-only and threat-model impact.
+One engine holds all the logic; the CLI (and later the TUI) are thin layers on top, and
+nothing is installed on the audited server. The design document in the Linux Hardening
+project describes the target system; this file describes what the code does today.
 
-Handlers use fixed read-only executables and pass rule parameters as arguments; YAML cannot supply an executable or a shell pipeline. SSH sessions use the same engine through `Executor` and require a known-hosts file.
+## Layers
 
-## Progressive privilege flow
+| Layer | Modules | Role |
+| --- | --- | --- |
+| CLI | `cli/app.py` | Parses options, runs the async flow with `asyncio.run`, writes reports |
+| Orchestration | `core/orchestrator.py` | Connect, discover, schedule rules, assemble the report |
+| Scheduling | `core/scheduler.py` | Unprivileged rules first, then authorized privileged rules |
+| Engine | `core/engine.py` | Picks the check variant, walks its fallback chain, judges the output |
+| Rules | `rules/whitelist.py`, `parsers.py`, `expect.py`, `loader.py`, `profiles.py` | Catalogue schema v2 |
+| Execution | `execution/local.py`, `ssh.py`, `base.py` | Async executors |
+| Privileges | `privileges/manager.py`, `sudo.py`, `sudoers.py` | Authorization and sudo wrapping |
+| Discovery | `platform/discovery.py` | Facts about the target before any rule runs |
+| Reporting | `reporting/*` | JSON, Markdown, HTML and text output |
 
-`AuditScheduler` partitions rules by `required_privilege`. NONE and USER rules execute first through the existing executor. SUDO and ROOT rules become pending controls. `PrivilegeManager` detects effective UID and non-interactive sudo availability; it authorizes a session only after the caller explicitly selects `sudo-on-demand` and `--authorize`, including when the target account is already root. Authorized commands run directly as root or are wrapped with `sudo -n --`; no password is passed as a command-line argument. Denied or skipped controls remain `NOT_CHECKED` and are included in `pending_rules`.
+## Execution
 
-`AuditStateManager` provides phase, pending-control, authorization, and partial-audit state for future resume support. `EvidenceRecord` and the result model preserve source, execution method, privilege level, timestamp, and sanitized output. The current CLI uses these models directly while keeping report generation local.
+`Executor.run(command, timeout, stdin)` is a coroutine. `LocalExecutor` uses asyncio
+subprocesses without a shell. `SSHExecutor.connect()` opens an AsyncSSH connection with the
+known_hosts file (validated line by line), no agent forwarding, keepalives, an optional
+`USER@HOST[:PORT]` ProxyJump tunnel and no implicit `~/.ssh/config`. Each command uses its
+own channel, so discovery and rules run concurrently through `gather_limited`, four at a
+time, below OpenSSH's default `MaxSessions` of 10. Results keep the rule order.
 
-## Remote-first execution and discovery
+Every command runs as `env LC_ALL=C LANG=C PATH=<fixed> <command>`. Privileged commands
+become `env ... sudo -n -- <command>` (or `sudo -S -p ''` with the password on stdin), so a
+sudoers allowlist can match the real command.
 
-`orchestrator.run_audit` owns the audit flow: it wraps the target executor in `EnvironmentExecutor`, runs `platform.discovery.discover`, builds the `PrivilegeManager` from the discovered UID, runs the scheduler, and assembles the report. The CLI only parses options, opens the executor with `orchestrator.connect`, and serializes the report.
+`ExecutionResult` separates a missing program (exit 127), a transport failure, a timeout,
+a non-executable program (126) and a sudo refusal. None of them is ever FAIL.
 
-Every command runs as `env LC_ALL=C LANG=C PATH=<fixed> <command>` so output is parsed the same way on any locale. Privileged commands become `env ... sudo -n -- <command>`: sudo is applied inside the environment prefix so a future restricted sudoers allowlist can match the real command, not `env`.
+## Rules (schema v2)
 
-Discovery executes the fixed `DISCOVERY_COMMANDS` unprivileged on the target and produces `TargetFacts` (UID, user, `/etc/os-release`, kernel, architecture, init system, virtualization, package manager, known tools from one directory listing, verified host-key fingerprint). Discovery never raises; failures go to `discovery_errors` and unknown values stay `None`. The engine uses the facts to return `NOT_APPLICABLE` for unsupported distributions, to skip handlers whose tool is absent, to pick the first installed firewall backend, and to select an installed listener-inventory tool. The privilege level always comes from the target UID; an unknown remote UID is treated as `USER`.
+A rule has metadata (id, severity, distributions, privilege, profiles, references) and one
+or more check variants. A variant is a whitelisted `command`, a `parse` step, an `expect`
+block, and optionally `when` (distribution IDs or ID_LIKE values), `fallback`,
+`ok_exit_codes`, `not_applicable_exit_codes`, `if_missing`, `init`, `collect` and `note`.
+See `docs/rules.md`.
 
-SSH configuration checks first run the trusted `sshd -T` command to evaluate the effective
-daemon configuration. `/etc/ssh/sshd_config` is a read-only fallback when `sshd -T` is absent
-or fails. The fallback result is not presented as an effective-configuration result.
+The engine evaluates a rule as follows:
 
-SSH targets may use one explicit `USER@HOST[:PORT]` ProxyJump host. The jump connection uses
-the same known_hosts file and RejectPolicy, never forwarding an agent implicitly.
+1. NOT_APPLICABLE if the target's distribution is not in `distributions`.
+2. Choose the first variant whose `when` matches; none matching is NOT_APPLICABLE.
+3. Walk the fallback chain: skip a check whose program is missing or whose exit code is not
+   in `ok_exit_codes`; `if_missing: not_applicable` stops with NOT_APPLICABLE instead.
+4. Transport errors, timeouts and exit 126 are ERROR; sudo refusals are NOT_CHECKED.
+5. `collect: true` gives MANUAL with evidence; otherwise parse, select and compare.
 
-Package discovery identifies dpkg, RPM and APK tool inventory. Package handlers evaluate
-Debian-family targets with `dpkg-query`, RPM-family targets with `rpm -q`, and Alpine targets
-with `apk info --exists`; unsupported package managers return `NOT_APPLICABLE`.
+Fields `fix`, `flags`, `preconditions` and `conflicts_with_roles` are validated and kept
+for the remediation engine, which does not exist yet.
 
-`ExecutionResult` separates `command_missing`/exit 127 (tool unavailable), `transport_error` (connection or channel failure), `timed_out`, and exit 126 (not executable). Only a completed command whose output does not match can be `FAIL`; transport errors and timeouts are always `ERROR`. Evidence and error messages are sanitized before they enter a result, and `file_content` keeps only matching lines.
+## Discovery
 
-## Remote privilege (phase 3)
+`discover()` runs fixed unprivileged commands and returns `TargetFacts`: UID, user,
+`/etc/os-release`, kernel, architecture, hostname, init system (systemd, OpenRC or other),
+virtualization, package manager and the known tools found in the fixed PATH. Discovery
+never raises; failures go to `discovery_errors`.
 
-`PrivilegeManager` always talks to the audited host through the environment-wrapped executor, for local and SSH targets alike. Authorization methods, recorded per result (`execution_method`) and in the report (`authorization_method`, `authorization_detail`):
+## Privileges
 
-- `root`: the discovered target UID is 0; after explicit authorization, privileged rules run directly without sudo.
-- `sudo-noninteractive`: `sudo -n -v` succeeds; commands run as `sudo -n -- <command>`.
-- `sudo-password`: only in `sudo-on-demand` with `--authorize` and prompting allowed. The password is read on the workstation with `getpass`, validated with `sudo -S -p '' -v` over stdin, and discarded at once if `sudo -n -v` then succeeds (ticket reuse). Otherwise, as is usual over SSH where each channel is a new session, it stays in process memory until `close()` and each command runs as `sudo -S -p '' -- <command>` with the password on stdin.
-- `sudoers-allowlist`: `restricted-administrator` mode. Requires a NOPASSWD entry (`sudo -n -l`), never prompts, and runs `sudo -n -- <command>`.
-
-`SudoExecutor` marks sudo's own refusals (`privilege_denied`) and `sudo: …: command not found` (`command_missing`). The engine turns a refusal into `NOT_CHECKED` and the scheduler adds it to `pending_rules`, so a command outside the allowlist is never reported as `FAIL`. `Executor.run` accepts `stdin`; it is never stored in `ExecutionResult`.
-
-`egida privileges sudoers` builds a `Cmnd_Alias` with the exact privileged commands of the selected profile (`engine.commands_for`), absolute paths taken from discovery (`TargetFacts.tool_paths`, via `--ssh`) or from Debian/Ubuntu defaults, sudoers-escaped arguments, and `Defaults!EGIDA_AUDIT !requiretty`. EGIDA only prints it; the administrator installs it with `visudo`.
+`PrivilegeManager` (async) authorizes privileged rules only in `sudo-on-demand` or
+`restricted-administrator` mode with `--authorize`, also for root accounts. Methods: root,
+non-interactive sudo, sudo with a password kept in memory and sent on stdin, or a NOPASSWD
+sudoers allowlist printed by `egida privileges sudoers`.

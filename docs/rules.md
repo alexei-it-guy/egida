@@ -1,28 +1,85 @@
-# Rules
+# Writing rules
 
-Rules are YAML data validated as `AuditRule`. They declare a registered check type and parameters. `command_output` may only use a `command_key` present in the engine's trusted command registry; arbitrary shell text is invalid.
+Rules live in `data/rules/*.yaml` (`schema: 2`). The loader validates the whole catalogue
+at start-up: an unknown field, parser or operator, an invalid regex, a duplicate id or a
+command outside the whitelist stops it with the file and rule at fault.
 
-Optional capabilities can set `optional: true`. If the relevant daemon or tool is absent, the engine returns `NOT_APPLICABLE`, not `FAIL`. SSH controls read `/etc/ssh/sshd_config`; firewall detection tries UFW, nftables, and iptables in that order using registered commands only.
+```yaml
+schema: 2
+rules:
+  - id: ssh.root-login-disabled
+    title: SSH root login is disabled
+    description: Why this matters, in one or two sentences.
+    category: ssh
+    severity: high                  # critical | high | medium | low | info
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo                 # none | user | sudo | root
+    optional: true                  # missing tool => NOT_APPLICABLE instead of ERROR
+    check:
+      command: sshd -T              # must match the whitelist
+      if_missing: not_applicable    # no sshd binary => nothing to audit
+      parse: key_value
+      expect: {key: permitrootlogin, operator: equals, value: "no"}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        parse: key_value
+        expect: {key: permitrootlogin, operator: equals, value: "no"}
+    remediation: What to change, in one sentence.
+    references: [https://man.openbsd.org/sshd_config#PermitRootLogin]
+    profiles: [essential, recommended, strict]
+```
 
-Rules may declare `required_privilege: NONE`, `USER`, `SUDO`, or `ROOT`. The loader also accepts the structured `check: {type: ..., ...}` and `remediation: {description: ...}` shape from the architecture specification and normalizes it to the existing internal model. Remediation text is descriptive only; EGIDA never applies it.
+## Variants per family
 
-Typed evaluation operators are declared with `operator`: `contains`, `equals`, `not_contains`,
-`not_equals`, `in`, `not_in`, `regex`, `numeric_gt`, `numeric_gte`, `numeric_lt`, or
-`numeric_lte`. The default remains `contains` for backward compatibility. Regex operators use
-the output only and never execute an expression as a shell command.
+`check` may be a list. The first variant whose `when` matches the target's `ID` or
+`ID_LIKE` is used; a variant without `when` matches any target.
 
-`check_type: collection` runs a registered `command_key` or reads a fixed file path and stores
-only sanitized evidence. Collection rules make no PASS/FAIL compliance assertion.
+```yaml
+check:
+  - when: [debian, ubuntu]
+    command: dpkg-query -W -f ${Status} -- auditd
+    ok_exit_codes: [0, 1]
+    expect: {operator: contains, value: install ok installed}
+  - when: [rhel, fedora]
+    command: rpm -q -- audit
+    parse: exit_code
+    expect: {operator: equals, value: 0}
+```
 
-`ssh_config` checks prefer `sshd -T`, which resolves the effective daemon configuration,
-including defaults and applicable `Include`/`Match` directives. It falls back to reading
-`/etc/ssh/sshd_config` only if `sshd -T` is unavailable or fails.
+## Check fields
 
-Listening-port collection uses `ss -lntu` and falls back to `netstat -lntu` when `ss` is absent.
+| Field | Meaning |
+| --- | --- |
+| `command` | One whitelisted command (`egida.rules.whitelist`) |
+| `parse` | `raw`, `first_line`, `lines`, `exit_code`, `key_value`, `table` |
+| `args` | Parser options: `separator`, `columns`, `skip_header`, `keep_comments` |
+| `expect` | `operator`, `value`, and `key` (key_value) or `where`/`field` (table); `missing: fail\|pass` |
+| `ok_exit_codes` | Exit codes whose output is meaningful; default `[0]` |
+| `not_applicable_exit_codes` | Exit codes meaning the control does not apply |
+| `fallback` | Next check when the program is missing or the exit code is not OK |
+| `if_missing` | `fallback` (default) or `not_applicable` |
+| `init` | `systemd` or `openrc`; another known init system gives NOT_APPLICABLE |
+| `collect` | Evidence only; the result is MANUAL |
+| `note` | Shown as the result's limitation when this check produced it |
 
-Package checks use `dpkg-query` on Debian-family targets, `rpm -q` on RPM targets, and
-`apk info --exists` on Alpine targets. The standard profile includes Fedora/RHEL-family checks
-for Firewalld and the `audit` RPM, plus an optional Alpine check for the OpenSSH server package.
-Shared read-only controls declare support for Debian/Ubuntu, Fedora/RHEL, and Alpine where their
-semantics apply. Service checks are `NOT_APPLICABLE` when discovery confirms the host is not
-using systemd.
+## Operators
+
+Single values: `equals`, `not_equals`, `in`, `not_in`, `contains`, `not_contains`,
+`regex`, `not_regex`, `numeric_gt`, `numeric_gte`, `numeric_lt`, `numeric_lte`,
+`mode_within` (no permission bit beyond the given octal mode).
+
+Lists (`lines`, or `table` with `field`): `contains`, `not_contains`, `all_in`, `any_in`,
+`none_in`, `empty`, `not_empty`, `count_lte`, `count_gte`, `any_regex`, `none_regex`.
+
+## Whitelist
+
+Commands are matched token by token against templates with typed placeholders. Secret
+files (`/etc/shadow`, `/etc/gshadow`, host and user private keys) can be inspected with
+`stat` but never read with `cat`. Adding a template needs tests for what it must reject.
+
+## Profiles
+
+`profiles/*.yaml` can list `rules`, `select` every rule tagged with a name in its
+`profiles` field, and `extends` another profile. Shipped: `essential`, `recommended`
+(default), `strict`, plus `basic` and `standard` for compatibility.

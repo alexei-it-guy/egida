@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "egida"
 version = "0.1.0"
-description = "Read-only Linux security auditing framework"
+description = "Linux server auditing and hardening over SSH"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
