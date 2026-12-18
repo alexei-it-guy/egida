@@ -4,11 +4,11 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-import yaml
 from rich import print
 
 from egida import __version__
 from egida.core.exceptions import EgidaError, RuleValidationError
+from egida.core.inventory import parse_inventory
 from egida.core.models import (
     AuditReport,
     AuditRule,
@@ -27,8 +27,8 @@ from egida.privileges.sudoers import privileged_commands, render_sudoers
 from egida.reporting.html import write_html
 from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
+from egida.rules.catalogue import find_project_root, select_rules
 from egida.rules.loader import load_rules
-from egida.rules.profiles import rules_for_profile
 
 app = typer.Typer(help="EGIDA: Linux server auditing and hardening over SSH.")
 system_app = typer.Typer()
@@ -46,7 +46,8 @@ app.add_typer(privileges_app, name="privileges")
 OUTPUT_FORMATS = {"json", "markdown", "html", "text"}
 
 KnownHostsOption = Annotated[
-    Path, typer.Option(help="known_hosts file used to verify the host key.")
+    Path,
+    typer.Option(help="EGIDA's persistent host-key store; use a different file for isolation."),
 ]
 TimeoutOption = Annotated[
     float, typer.Option(min=1, max=300, help="Connection timeout in seconds.")
@@ -61,34 +62,30 @@ NonInteractiveOption = Annotated[
 
 
 def _project_root() -> Path:
-    candidates = [Path.cwd(), Path(__file__).parents[3]]
-    for candidate in candidates:
-        if (candidate / "data" / "rules").is_dir() and (candidate / "profiles").is_dir():
-            return candidate
-    raise typer.BadParameter("project data directory was not found")
+    try:
+        return find_project_root()
+    except EgidaError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 def load_inventory(path: Path) -> list[InventoryTarget]:
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if isinstance(raw, list):
-        entries: object = raw
-    elif isinstance(raw, dict):
-        entries = raw.get("targets", [])
-    else:
-        entries = []
-    if not isinstance(entries, list):
-        raise typer.BadParameter("inventory targets must be a list")
-    targets: list[InventoryTarget] = []
-    for item in entries:
-        if not isinstance(item, dict):
-            raise typer.BadParameter("each inventory target must be a mapping")
-        targets.append(InventoryTarget.model_validate(item))
-    return targets
+    try:
+        return parse_inventory(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 @app.command()
 def version() -> None:
     print(__version__)
+
+
+@app.command()
+def tui() -> None:
+    """Open EGIDA's interactive terminal interface."""
+    from egida.tui.app import EgidaApp
+
+    EgidaApp(root=_project_root()).run()
 
 
 @system_app.command("info")
@@ -137,7 +134,12 @@ def audit_ssh(
         str | None,
         typer.Option(help="USER@HOST[:PORT] jump host; both host keys must be in known_hosts."),
     ] = None,
+    password_stdin: Annotated[
+        bool,
+        typer.Option("--password-stdin", hidden=True),
+    ] = False,
 ) -> None:
+    ssh_password = _read_password_stdin() if password_stdin else None
     audit_target = _ssh_target(target, known_hosts, key, port, timeout)
     audit_target.proxy_jump = proxy_jump
     _run_audit(
@@ -150,6 +152,7 @@ def audit_ssh(
         authorize,
         allow_agent=not no_agent,
         prompt=authorize and not non_interactive,
+        ssh_password=ssh_password,
     )
 
 
@@ -253,9 +256,9 @@ def _ssh_target(
     )
 
 
-async def _open(target: AuditTarget, allow_agent: bool) -> Executor:
+async def _open(target: AuditTarget, allow_agent: bool, *, password: str | None = None) -> Executor:
     try:
-        executor = await connect(target, allow_agent=allow_agent)
+        executor = await connect(target, allow_agent=allow_agent, password=password)
     except EgidaError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -266,16 +269,21 @@ async def _open(target: AuditTarget, allow_agent: bool) -> Executor:
     return executor
 
 
+def _read_password_stdin() -> str:
+    password = sys.stdin.readline()
+    if not password:
+        raise typer.BadParameter("--password-stdin requires a password on stdin")
+    password = password.rstrip("\r\n")
+    if not password:
+        raise typer.BadParameter("--password-stdin requires a non-empty password")
+    return password
+
+
 def _select_rules(root: Path, profile: str, modules: str | None) -> list[AuditRule]:
     try:
-        rules = load_rules(root / "data" / "rules")
-        selected = rules_for_profile(root / "profiles", profile, rules)
+        return select_rules(root, profile, modules)
     except RuleValidationError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    if modules:
-        requested = {item.strip() for item in modules.split(",") if item.strip()}
-        selected = [rule for rule in selected if rule.category in requested]
-    return selected
 
 
 def _run_audit(
@@ -289,6 +297,7 @@ def _run_audit(
     *,
     allow_agent: bool = True,
     prompt: bool = False,
+    ssh_password: str | None = None,
 ) -> None:
     if output not in OUTPUT_FORMATS:
         raise typer.BadParameter("output must be json, markdown, html, or text")
@@ -296,7 +305,7 @@ def _run_audit(
     selected = _select_rules(root, profile, modules)
 
     async def audit() -> AuditReport:
-        executor = await _open(target, allow_agent)
+        executor = await _open(target, allow_agent, password=ssh_password)
         try:
             return await run_audit(
                 target,
