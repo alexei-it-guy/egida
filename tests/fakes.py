@@ -70,7 +70,8 @@ class FakeHost(Executor):
         self.stdins.append(stdin)
         bare = command.removeprefix(ENVIRONMENT_PREFIX + " ")
         if bare == PASSWORD_VALIDATE or bare.startswith(PASSWORD_PREFIX):
-            if self.sudo_password is None or stdin != f"{self.sudo_password}\n":
+            secret = f"{self.sudo_password}\n"
+            if self.sudo_password is None or not (stdin or "").startswith(secret):
                 return refused("sudo: 1 incorrect password attempt").model_copy(
                     update={"command": command}
                 )

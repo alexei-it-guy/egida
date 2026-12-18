@@ -1,7 +1,7 @@
 import asyncio
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich import print
@@ -29,6 +29,10 @@ from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
 from egida.rules.catalogue import find_project_root, select_rules
 from egida.rules.loader import load_rules
+
+if TYPE_CHECKING:
+    from egida.remediation.models import ApplyRun, PlannedChange
+    from egida.remediation.session import ApplySession
 
 app = typer.Typer(help="EGIDA: Linux server auditing and hardening over SSH.")
 system_app = typer.Typer()
@@ -461,3 +465,173 @@ def privileges_sudoers(
 @reports_app.command("list")
 def reports_list() -> None:
     print("Reports are stored on the administrator workstation.")
+
+
+apply_app = typer.Typer(
+    help="Plan and apply hardening fixes. Changes the target: backups, verification, undo."
+)
+app.add_typer(apply_app, name="apply")
+
+DEFAULT_RUNS_DIR = DEFAULT_KNOWN_HOSTS.parent / "runs"
+RunsDirOption = Annotated[
+    Path, typer.Option(help="Where manifest.json, CHANGES.md, rollback.sh and backups go.")
+]
+
+
+def _apply_rules(root: Path, rule_ids: str | None, profile: str | None) -> list[AuditRule]:
+    if bool(rule_ids) == bool(profile):
+        raise typer.BadParameter("select the fixes with exactly one of --rules or --profile")
+    if profile:
+        return _select_rules(root, profile, None)
+    catalogue = {rule.id: rule for rule in _select_rules(root, "strict", None)}
+    wanted = [item.strip() for item in (rule_ids or "").split(",") if item.strip()]
+    unknown = [item for item in wanted if item not in catalogue]
+    if unknown:
+        raise typer.BadParameter(f"unknown rules: {', '.join(unknown)}")
+    return [catalogue[item] for item in wanted]
+
+
+def print_plan(plan: "list[PlannedChange]") -> None:
+    """Plain text on purpose: diffs come from the server and are never parsed as markup."""
+    if not plan:
+        typer.echo("Nothing to fix: no selected rule fails.")
+        return
+    for change in plan:
+        typer.echo(f"{change.index:>2}. [{change.status.value}] {change.rule_id}  {change.target}")
+        for text in (change.reason, *change.warnings):
+            if text:
+                typer.echo(f"      {text}")
+        for line in change.diff.splitlines():
+            typer.echo(f"      {line}")
+
+
+@apply_app.command("ssh")
+def apply_ssh(
+    target: str,
+    rules: Annotated[str | None, typer.Option(help="Comma-separated rule IDs to fix.")] = None,
+    profile: Annotated[
+        str | None, typer.Option(help="Fix every failing rule of a profile.")
+    ] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show the plan only.")] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Apply without asking (automation).")] = False,
+    runs_dir: RunsDirOption = DEFAULT_RUNS_DIR,
+    known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
+    key: Path | None = None,
+    port: int = 22,
+    timeout: TimeoutOption = 10.0,
+    no_agent: NoAgentOption = False,
+    non_interactive: NonInteractiveOption = False,
+    proxy_jump: Annotated[str | None, typer.Option(help="USER@HOST[:PORT] jump host.")] = None,
+) -> None:
+    """Fix failing rules on USER@HOST: plan, confirm, back up, apply, verify, record."""
+    from egida.remediation.artifacts import RunRecorder, run_directory
+    from egida.remediation.models import ChangeStatus
+    from egida.remediation.session import ApplyError, remediate
+
+    selected = _apply_rules(_project_root(), rules, profile)
+    audit_target = _ssh_target(target, known_hosts, key, port, timeout)
+    audit_target.proxy_jump = proxy_jump
+    recorders: list[RunRecorder] = []
+
+    def confirm(plan: "list[PlannedChange]") -> bool:
+        print_plan(plan)
+        ready = sum(change.status == ChangeStatus.READY for change in plan)
+        if dry_run or not ready:
+            return False
+        if not yes:
+            if non_interactive:
+                typer.echo("Not applied: --non-interactive needs --yes to apply.")
+                return False
+            if not typer.confirm(f"Apply {ready} change(s) to {audit_target.host}?"):
+                return False
+        return True
+
+    async def session() -> "ApplySession":
+        executor = await _open(audit_target, not no_agent)
+        try:
+
+            def record(run: "ApplyRun", files: dict[str, str]) -> None:
+                if not recorders:
+                    recorders.append(RunRecorder(run_directory(runs_dir, run.host, run.run_id)))
+                recorders[0].record(run, files)
+
+            return await remediate(
+                executor,
+                selected,
+                host=audit_target.host,
+                apply=True,
+                prompt=not non_interactive,
+                confirm=confirm,
+                recorder=record,
+            )
+        finally:
+            await executor.close()
+
+    try:
+        result = asyncio.run(session())
+    except ApplyError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if result.run is None:
+        return
+    for change in result.run.changes:
+        if change.status not in {ChangeStatus.READY, ChangeStatus.NOOP}:
+            detail = f" ({change.error})" if change.error else ""
+            typer.echo(f"{change.index:>2}. {change.status.value}: {change.rule_id}{detail}")
+    if recorders:
+        typer.echo(f"Run recorded in {recorders[0].directory}")
+    if any(change.status == ChangeStatus.UNDO_FAILED for change in result.run.changes):
+        typer.echo("error: an undo failed; check the host and rollback.sh", err=True)
+        raise typer.Exit(code=3)
+
+
+@apply_app.command("undo")
+def apply_undo(
+    target: str,
+    manifest: Annotated[Path, typer.Argument(help="manifest.json of the run to undo.")],
+    yes: Annotated[bool, typer.Option("--yes", help="Undo without asking.")] = False,
+    known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
+    key: Path | None = None,
+    port: int = 22,
+    timeout: TimeoutOption = 10.0,
+    no_agent: NoAgentOption = False,
+    non_interactive: NonInteractiveOption = False,
+) -> None:
+    """Undo the applied changes of an earlier run, newest first."""
+    from egida.remediation.artifacts import RunRecorder, load_manifest
+    from egida.remediation.models import ChangeStatus
+    from egida.remediation.session import ApplyError, undo
+
+    try:
+        run = load_manifest(manifest)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(f"cannot read manifest: {exc}") from exc
+    if not run.applied:
+        typer.echo("Nothing to undo in this run.")
+        return
+    for change in reversed(run.applied):
+        typer.echo(f"{change.index:>2}. {change.rule_id}  {change.target}")
+    if not yes and (non_interactive or not typer.confirm(f"Undo {len(run.applied)} change(s)?")):
+        typer.echo("Nothing undone.")
+        return
+    audit_target = _ssh_target(target, known_hosts, key, port, timeout)
+
+    async def session() -> "ApplyRun":
+        executor = await _open(audit_target, not no_agent)
+        try:
+            return await undo(executor, run, prompt=not non_interactive)
+        finally:
+            await executor.close()
+
+    try:
+        undone = asyncio.run(session())
+    except (ApplyError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    RunRecorder(manifest.parent).record(undone, {})
+    failed = [change for change in undone.changes if change.status == ChangeStatus.UNDO_FAILED]
+    for change in failed:
+        typer.echo(f"undo failed: {change.rule_id}: {change.error}", err=True)
+    if failed:
+        raise typer.Exit(code=3)
+    typer.echo("Every applied change was undone.")

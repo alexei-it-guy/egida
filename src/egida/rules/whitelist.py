@@ -8,10 +8,11 @@ pipes, redirects or runs a shell.
 
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 _SAFE_PATH = re.compile(r"^/[A-Za-z0-9._@%+=:,/-]*$")
+SYSCTL_KEY = r"[a-z0-9_-]+([./][a-z0-9_*-]+)*"
 
 #: Files whose content is secret. Their metadata may be inspected, never their content.
 SECRET_PATHS = (
@@ -23,14 +24,14 @@ SECRET_PATHS = (
 )
 
 
-def _path(value: str) -> bool:
+def safe_path(value: str) -> bool:
     if not _SAFE_PATH.match(value):
         return False
     return ".." not in value.split("/")
 
 
 def _readable_path(value: str) -> bool:
-    return _path(value) and not any(pattern.search(value) for pattern in SECRET_PATHS)
+    return safe_path(value) and not any(pattern.search(value) for pattern in SECRET_PATHS)
 
 
 def _pattern(expression: str) -> Callable[[str], bool]:
@@ -43,11 +44,11 @@ def _choice(*options: str) -> Callable[[str], bool]:
 
 
 PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
-    "path": _path,
+    "path": safe_path,
     "readable_path": _readable_path,
     "unit": _pattern(r"[A-Za-z0-9@._:-]+"),
     "package": _pattern(r"[A-Za-z0-9][A-Za-z0-9.+_:-]*"),
-    "sysctl": _pattern(r"[a-z0-9_-]+([./][a-z0-9_*-]+)*"),
+    "sysctl": _pattern(SYSCTL_KEY),
     "stat_format": _choice("%a", "%a %U %G", "%U %G %a"),
     "dpkg_format": _choice("${Status}", "${Status} ${Version}"),
     "findmnt_columns": _pattern(r"[A-Z-]+(,[A-Z-]+)*"),
@@ -69,13 +70,16 @@ class CommandSpec:
     def program(self) -> str:
         return self.tokens[0]
 
-    def matches(self, argv: list[str]) -> bool:
+    def matches(
+        self, argv: list[str], placeholders: Mapping[str, Callable[[str], bool]] | None = None
+    ) -> bool:
+        checks = PLACEHOLDERS if placeholders is None else placeholders
         tokens = self.tokens
         if len(tokens) != len(argv):
             return False
         for expected, actual in zip(tokens, argv, strict=True):
             if expected.startswith("{") and expected.endswith("}"):
-                if not PLACEHOLDERS[expected[1:-1]](actual):
+                if not checks[expected[1:-1]](actual):
                     return False
             elif expected != actual:
                 return False

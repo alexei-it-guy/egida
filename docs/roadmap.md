@@ -35,6 +35,11 @@ logging and mounts; HTML/JSON reports with score and branding.
 Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback.sh`,
 `manifest.json`, history and undo, anti-lockout protection and the system tests on VMs.
 
+- Done: `egida apply ssh` / `egida apply undo`; write-operation list; handlers
+  `file_permissions`, `sysctl`, `login_defs`; verify-or-undo per change; run record.
+- Next: anti-lockout flow and the `sshd_option` handler (`sshd -t`, rollback timer,
+  new-connection test), then `service_state` and `mount_options`, TUI wiring, VM tests.
+
 ## Phase 4 — TUI and release
 
 - Textual interface with the alexei-it theme: connection screen (key, agent or password,

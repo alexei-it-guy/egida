@@ -8,9 +8,27 @@ refuses it again at run time. Commands are tokenized and never passed to a shell
 and PATH are fixed. Secret files can be stat'ed but not read. YAML is loaded with
 `safe_load`.
 
-Changes to targets will only happen in apply mode, through typed fix handlers with backup,
-diff, verification and rollback, and with anti-lockout protection for anything that
-affects SSH. That mode is not implemented yet.
+Changes to targets only happen in apply mode (`egida apply`), never during an audit.
+
+## Apply mode
+
+- Only typed handlers write, and every write step must match the separate apply list in
+  `egida.remediation.operations`. Only `/etc/login.defs` and EGIDA's own sysctl file can be
+  rewritten; backups go to a per-run directory under `/var/backups/egida`. Modes can only
+  be tightened (the sticky bit may be added), setuid/setgid bits are never set and files
+  carrying them are not touched. One-way kernel switches (`kernel.modules_disabled`...)
+  are refused because they cannot be undone.
+- Nothing is written before the plan is shown and confirmed (`--yes` for automation;
+  `--non-interactive` without `--yes` applies nothing).
+- Every change is verified by re-running its rule and undone unless it passes.
+- Changes flagged `affects_ssh` are blocked until the anti-lockout flow (server-side
+  rollback timer and a new-connection test) exists; the check runs before any handler.
+- File content travels on stdin and is not stored in the manifest. With a sudo password,
+  stdin carries the password line first; sudo consumes it and the command reads the rest.
+- The run directory (manifest, CHANGES.md, rollback.sh, local backups) is private to the
+  user. Backups hold configuration files only; secret files are only ever chmod'ed.
+  `egida apply undo` checks the host key and re-validates every recorded step, so an edited
+  manifest cannot run other commands or touch other files.
 
 ## Results never overstate
 

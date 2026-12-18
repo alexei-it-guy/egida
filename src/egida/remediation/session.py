@@ -1,0 +1,103 @@
+"""One apply session on a connected host: discover, authorize, audit, plan, apply."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from egida.core.engine import evaluate
+from egida.core.exceptions import EgidaError
+from egida.core.models import AuditResult, AuditRule, PrivilegeLevel, PrivilegeMode
+from egida.execution.base import EnvironmentExecutor, Executor, gather_limited
+from egida.platform.discovery import discover
+from egida.privileges.manager import AuthorizationMethod, PrivilegeManager
+from egida.remediation.engine import Recorder, apply_plan, new_run_id, plan_fixes, undo_run
+from egida.remediation.handlers import FixContext
+from egida.remediation.models import ApplyRun, PlannedChange
+
+
+class ApplyError(EgidaError):
+    """Apply mode cannot run on this host (no privilege, allowlist only...)."""
+
+
+@dataclass
+class ApplySession:
+    host: str
+    rules: list[AuditRule]
+    results: list[AuditResult]
+    plan: list[PlannedChange]
+    run: ApplyRun | None = None
+
+
+async def _authorized(
+    executor: Executor, host: str, prompt: bool, password_reader: Callable[[str], str] | None
+) -> tuple[FixContext, PrivilegeManager, PrivilegeLevel]:
+    environment = EnvironmentExecutor(executor)
+    facts = await discover(environment)
+    manager = PrivilegeManager(
+        PrivilegeMode.SUDO_ON_DEMAND,
+        executor=environment,
+        target_uid=facts.uid,
+        target_label=host,
+        password_reader=password_reader,
+    )
+    await manager.authorize(prompt=prompt)
+    if not manager.authorized:
+        manager.close()
+        raise ApplyError(f"apply mode needs root or sudo: {manager.detail or manager.status}")
+    if manager.method == AuthorizationMethod.ALLOWLIST:
+        manager.close()
+        raise ApplyError("the sudoers audit allowlist cannot write; apply mode needs full sudo")
+    privileged = manager.privileged_executor(environment)
+    level = PrivilegeLevel.ROOT if manager.is_root else PrivilegeLevel.SUDO
+    context = FixContext(executor=privileged, facts=facts, run_id=new_run_id())
+    return context, manager, level
+
+
+async def remediate(
+    executor: Executor,
+    rules: list[AuditRule],
+    *,
+    host: str,
+    apply: bool = False,
+    prompt: bool = False,
+    confirm: Callable[[list[PlannedChange]], bool] | None = None,
+    recorder: Recorder | None = None,
+    password_reader: Callable[[str], str] | None = None,
+) -> ApplySession:
+    """Audit ``rules``, plan fixes for the failing ones and apply them if asked.
+
+    ``confirm`` sees the plan before anything is written; returning False applies nothing.
+    """
+    ctx, manager, level = await _authorized(executor, host, prompt, password_reader)
+    try:
+        results = await gather_limited(
+            evaluate(rule, ctx.executor, level, ctx.facts) for rule in rules
+        )
+        plan = await plan_fixes(rules, results, ctx)
+        session = ApplySession(host=host, rules=rules, results=results, plan=plan)
+        if apply and (confirm is None or confirm(plan)):
+            session.run = await apply_plan(
+                plan, rules, ctx, host=host, level=level, recorder=recorder
+            )
+        return session
+    finally:
+        manager.close()
+
+
+async def undo(
+    executor: Executor,
+    run: ApplyRun,
+    *,
+    prompt: bool = False,
+    password_reader: Callable[[str], str] | None = None,
+) -> ApplyRun:
+    if executor.host_key_fingerprint != run.host_key_fingerprint:
+        raise ApplyError("this manifest belongs to a host with a different host key")
+    ctx, manager, _level = await _authorized(executor, run.host, prompt, password_reader)
+    ctx.run_id = run.run_id
+    try:
+        undone = await undo_run(run, ctx)
+        undone.finished_at = datetime.now(UTC)
+        return undone
+    finally:
+        manager.close()

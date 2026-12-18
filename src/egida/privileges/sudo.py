@@ -57,9 +57,9 @@ class SudoExecutor(Executor):
             return classify(
                 await run_with(self.inner, NONINTERACTIVE_PREFIX + command, timeout, stdin)
             )
-        return classify(
-            await run_with(self.inner, PASSWORD_PREFIX + command, timeout, f"{secret}\n")
-        )
+        # sudo reads the password line itself; the rest of stdin reaches the command.
+        data = f"{secret}\n" + (stdin or "")
+        return classify(await run_with(self.inner, PASSWORD_PREFIX + command, timeout, data))
 
     async def close(self) -> None:
         await self.inner.close()

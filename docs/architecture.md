@@ -19,6 +19,7 @@ project describes the target system; this file describes what the code does toda
 | Privileges | `privileges/manager.py`, `sudo.py`, `sudoers.py` | Authorization and sudo wrapping |
 | Discovery | `platform/discovery.py` | Facts about the target before any rule runs |
 | Reporting | `reporting/*` | JSON, Markdown, HTML and text output |
+| Apply mode | `remediation/operations.py`, `handlers.py`, `engine.py`, `session.py`, `artifacts.py` | Typed fixes: plan, back up, apply, verify, undo, local record |
 
 ## Execution
 
@@ -54,7 +55,7 @@ not the CLI.
 
 `ConsoleExecutor` wraps the connection and reports each command line and exit status to
 the console; output and stdin are never passed on. Rule selection and the fix plan are a
-preview: apply mode does not exist, so "Aplicar" and "Simular" stay disabled. Reports and
+preview: apply mode is CLI-only for now, so "Aplicar" and "Simular" stay disabled. Reports and
 the sudoers allowlist are written from dialogs, relative to the working directory. Recent
 servers (host, user, port, OS, last audit, score; no credentials or key paths) are kept in
 `recent-servers.json` next to EGIDA's `known_hosts`.
@@ -94,3 +95,45 @@ never raises; failures go to `discovery_errors`.
 `restricted-administrator` mode with `--authorize`, also for root accounts. Methods: root,
 non-interactive sudo, sudo with a password kept in memory and sent on stdin, or a NOPASSWD
 sudoers allowlist printed by `egida privileges sudoers`.
+
+## Apply mode
+
+`egida apply ssh USER@HOST --rules ID,... | --profile NAME` runs one session
+(`remediation/session.py`):
+
+1. Discover the host and authorize once: root or full sudo (NOPASSWD or a password sent on
+   stdin). The audit allowlist cannot write and is refused.
+2. Re-run the selected rules and plan one change per FAIL (`plan_fixes`). A change is
+   `ready`, `noop`, `blocked` or `unsupported`; `affects_ssh` blocks it before any handler
+   runs, because the anti-lockout flow does not exist yet. The plan is a preview: managed
+   files are read once and the diffs of several changes to one file stack.
+3. Show the plan and ask (`--yes` for automation, `--dry-run` to stop here).
+4. Apply each ready change in order (`apply_plan`). The handler's `prepare` reads the live
+   host again and returns the write steps, the undo steps and the backups. After the steps,
+   the rule's own audit check is evaluated; anything but PASS runs the undo steps
+   (`rolled-back`). A failed step also runs the undo (`failed`); a failed undo is
+   `undo-failed` and exits with code 3. One failure never stops later changes.
+5. After every change, `RunRecorder` rewrites the run directory (app data `runs/<host>/<run
+   id>/`): `manifest.json` with the undo steps, `CHANGES.md` with diffs, `rollback.sh`
+   (newest first, run on the server as root) and `backups/` with the original content of
+   rewritten files.
+
+`egida apply undo USER@HOST manifest.json` runs the recorded undo steps newest first, after
+checking the host key matches and every step is an allowed undo operation on its own file
+and run (`check_undo_steps`).
+
+Handlers (`remediation/handlers.py`) validate their parameters, read through the audit
+whitelist and write only through `remediation/operations.py`, a separate list of write
+templates with typed placeholders:
+
+| Type | Writes | Undo |
+| --- | --- | --- |
+| `file_permissions` | `chmod`; only removes bits (the sticky bit may be added); never touches setuid/setgid files | `chmod` back to the old mode |
+| `sysctl` | `/etc/sysctl.d/99-zz-egida-hardening.conf` (sorted after the distribution's files) and `sysctl -w` | restore or remove the file, `sysctl -w` the old value |
+| `login_defs` | `/etc/login.defs` | restore the backup |
+
+Files are rewritten through a staging copy (`cp -a` keeps owner, mode and SELinux
+context, `tee` fills it from stdin, `mv -f` replaces the target), and backed up first into
+`/var/backups/egida/<run id>/` (0700). `sshd_option`, `service_state` and `mount_options`
+have no handler yet and are listed as unsupported.
+

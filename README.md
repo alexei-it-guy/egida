@@ -1,6 +1,6 @@
 # EGIDA
 
-EGIDA audits Linux servers (Debian/Ubuntu, RHEL family, Alpine) over SSH from Linux, macOS or Windows and stores reports on the administrator workstation. The current version is audit-only: checks run whitelisted read-only commands, and progressive privilege audits with the current user first, then asks for explicit sudo authorization only for pending controls. Applying selected hardening fixes with backups, rollback documentation and anti-lockout protection is the next major milestone (see `docs/roadmap.md`).
+EGIDA audits Linux servers (Debian/Ubuntu, RHEL family, Alpine) over SSH from Linux, macOS or Windows and stores reports on the administrator workstation. Audits are read-only: checks run whitelisted read-only commands, and progressive privilege audits with the current user first, then asks for explicit sudo authorization only for pending controls. `egida apply` fixes the failing rules you select (file permissions, kernel parameters, password ageing) after showing the plan: each change is backed up, verified by re-running its rule and undone automatically if it does not pass, and every run leaves `manifest.json`, `CHANGES.md` and `rollback.sh`. Changes that affect SSH stay blocked until the anti-lockout flow exists (see `docs/roadmap.md`).
 
 ## Installation
 
@@ -35,7 +35,13 @@ SSH host-key checking is mandatory: EGIDA's persistent app-data `known_hosts` st
 masked password that is never stored; jump host; recent servers and inventory import)
 and an audit screen with the score, categories, rule results, a live console of the
 commands run, rule details, report export and the sudoers allowlist. Fixes can be selected
-and previewed, but nothing is applied until apply mode exists.
+and previewed; applying them is done with `egida apply` for now:
+
+```
+egida apply ssh admin@web01 --rules kernel.kptr-restricted,users.password-max-days --dry-run
+egida apply ssh admin@web01 --profile recommended
+egida apply undo admin@web01 ~/.local/share/egida/runs/web01/<run id>/manifest.json
+```
 
 ## Progressive privilege
 

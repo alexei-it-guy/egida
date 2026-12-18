@@ -92,7 +92,9 @@ container hosts and VPN gateways need forwarding.
 
 ## Fix metadata
 
-`fix` names a typed handler and its parameters; phase 3 will implement them. Types in use:
+`fix` names a typed handler and its parameters. `file_permissions`, `sysctl` and
+`login_defs` are implemented (see `docs/architecture.md`, Apply mode); the others are
+listed as unsupported in the plan until their handler exists. Types in use:
 `file_permissions` (path, mode), `sysctl` (key, value, persisted in `/etc/sysctl.d`),
 `sshd_option` (option, value, written to `sshd_config`, always with `affects_ssh`),
 `login_defs` (key, value in `/etc/login.defs`), `service_state` (unit, state) and
