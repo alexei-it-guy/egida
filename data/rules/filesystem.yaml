@@ -142,3 +142,100 @@ rules:
     references: [https://man7.org/linux/man-pages/man1/find.1.html]
     tags: [filesystem, permissions]
     profiles: [strict]
+
+  - id: filesystem.tmp-nosuid-nodev
+    title: /tmp is a separate mount with nosuid and nodev
+    description: >-
+      A separate /tmp keeps a full temporary directory from filling the root filesystem;
+      nosuid and nodev stop it from hosting setuid binaries and device files. When /tmp is
+      not its own mount the root filesystem's options do not count.
+    category: filesystem
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /tmp
+      parse: raw
+      expect: {operator: regex, value: '^/tmp\s+(?=\S*\bnosuid\b)(?=\S*\bnodev\b)'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect:
+          operator: any_regex
+          value: ['^\S+ /tmp \S+ (?=\S*\bnosuid\b)(?=\S*\bnodev\b)']
+        note: evaluated from /proc/mounts
+    remediation: >-
+      Mount /tmp separately (a tmpfs, or systemctl enable tmp.mount) with
+      nosuid,nodev in /etc/fstab.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [strict]
+    fix: {type: mount_options, params: {path: /tmp, add: [nosuid, nodev]}}
+
+  - id: filesystem.tmp-noexec
+    title: /tmp is mounted noexec
+    description: >-
+      noexec stops programs being run straight from /tmp, a common foothold for dropped
+      payloads. Some installers unpack and run code there; test before enforcing.
+    category: filesystem
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /tmp
+      parse: raw
+      expect: {operator: regex, value: '^/tmp\s+\S*\bnoexec\b'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect: {operator: any_regex, value: ['^\S+ /tmp \S+ \S*\bnoexec\b']}
+        note: evaluated from /proc/mounts
+    remediation: Add noexec to the /tmp entry in /etc/fstab once installers are known to cope.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [strict]
+    fix: {type: mount_options, params: {path: /tmp, add: [noexec]}}
+
+  - id: filesystem.dev-shm-nosuid-nodev
+    title: /dev/shm is mounted with nosuid and nodev
+    description: >-
+      Shared memory is world-writable; without nosuid and nodev it can host setuid binaries
+      and device files.
+    category: filesystem
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /dev/shm
+      parse: raw
+      expect: {operator: regex, value: '^/dev/shm\s+(?=\S*\bnosuid\b)(?=\S*\bnodev\b)'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect:
+          operator: any_regex
+          value: ['^\S+ /dev/shm \S+ (?=\S*\bnosuid\b)(?=\S*\bnodev\b)']
+        note: evaluated from /proc/mounts
+    remediation: Mount /dev/shm as tmpfs with nosuid,nodev in /etc/fstab.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [recommended, strict]
+    fix: {type: mount_options, params: {path: /dev/shm, add: [nosuid, nodev]}}
+
+  - id: filesystem.dev-shm-noexec
+    title: /dev/shm is mounted noexec
+    description: noexec stops programs being run from world-writable shared memory.
+    category: filesystem
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /dev/shm
+      parse: raw
+      expect: {operator: regex, value: '^/dev/shm\s+\S*\bnoexec\b'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect: {operator: any_regex, value: ['^\S+ /dev/shm \S+ \S*\bnoexec\b']}
+        note: evaluated from /proc/mounts
+    remediation: Add noexec to the /dev/shm entry in /etc/fstab.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [strict]
+    fix: {type: mount_options, params: {path: /dev/shm, add: [noexec]}}

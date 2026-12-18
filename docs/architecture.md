@@ -78,7 +78,7 @@ The engine evaluates a rule as follows:
 
 Fields `fix`, `flags`, `preconditions` and `conflicts_with_roles` are validated and kept
 for the remediation engine, which does not exist yet. Fix types in the catalogue:
-`file_permissions`, `sysctl`, `sshd_option`, `login_defs` and `service_state` (see `docs/rules.md`). Each
+`file_permissions`, `sysctl`, `sshd_option`, `login_defs`, `service_state` and `mount_options` (see `docs/rules.md`). Each
 check carries its own `timeout` (default 10 s), passed to `Executor.run`.
 
 ## Discovery

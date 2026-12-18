@@ -97,6 +97,9 @@ COMMON = {
     "systemctl is-active syslog-ng": NO_UNIT,
     "test -d /var/log/journal": ok(""),
     "cat -- /etc/apt/apt.conf.d/20auto-upgrades": MISSING_FILE,
+    # /tmp lives on the root filesystem; /dev/shm is a tmpfs without noexec.
+    "findmnt -n -o TARGET,OPTIONS -T /tmp": ok("/      rw,relatime,errors=remount-ro\n"),
+    "findmnt -n -o TARGET,OPTIONS -T /dev/shm": ok("/dev/shm rw,nosuid,nodev,inode64\n"),
     "stat -c %a -- /etc/ssh/sshd_config": ok("644\n"),
     "stat -c %a -- /etc/ssh/ssh_host_ed25519_key": ok("600\n"),
     "sshd -T": ok(SSHD_T),
@@ -115,7 +118,7 @@ async def _audit(os_release: str, tools: str, extra: dict[str, object]) -> dict[
 
 async def test_debian_family() -> None:
     tools = (
-        "/usr/bin:\ncat\ndpkg-query\nfind\ngetent\nss\nstat\nsystemctl\nsysctl\ntest\n"
+        "/usr/bin:\ncat\ndpkg-query\nfind\nfindmnt\ngetent\nss\nstat\nsystemctl\nsysctl\ntest\n"
         "/usr/sbin:\nsshd\nufw\n"
     )
     statuses = await _audit(
@@ -177,12 +180,16 @@ async def test_debian_family() -> None:
         "logging.persistent-system-log": ResultStatus.PASS,
         "updates.automatic-security-updates": ResultStatus.FAIL,
         "network.no-cleartext-services": ResultStatus.PASS,
+        "filesystem.tmp-nosuid-nodev": ResultStatus.FAIL,
+        "filesystem.tmp-noexec": ResultStatus.FAIL,
+        "filesystem.dev-shm-nosuid-nodev": ResultStatus.PASS,
+        "filesystem.dev-shm-noexec": ResultStatus.FAIL,
     }
 
 
 async def test_rhel_family_uses_rpm_and_firewalld() -> None:
     tools = (
-        "/usr/bin:\ncat\nfind\nfirewall-cmd\ngetent\nrpm\nss\nstat\nsystemctl\ntest\n"
+        "/usr/bin:\ncat\nfind\nfindmnt\nfirewall-cmd\ngetent\nrpm\nss\nstat\nsystemctl\ntest\n"
         "/usr/sbin:\nsshd\nsysctl\n"
     )
     statuses = await _audit(
@@ -220,6 +227,8 @@ async def test_rhel_family_uses_rpm_and_firewalld() -> None:
     assert statuses["services.time-sync-active"] == ResultStatus.PASS
     assert statuses["logging.persistent-system-log"] == ResultStatus.PASS
     assert statuses["updates.automatic-security-updates"] == ResultStatus.FAIL
+    assert statuses["filesystem.tmp-nosuid-nodev"] == ResultStatus.FAIL
+    assert statuses["filesystem.dev-shm-nosuid-nodev"] == ResultStatus.PASS
     assert statuses["kernel.unprivileged-bpf-disabled"] == ResultStatus.NOT_APPLICABLE
     assert statuses["network.ip-forwarding-disabled"] == ResultStatus.FAIL
     assert statuses["ssh.weak-macs-disabled"] == ResultStatus.FAIL
@@ -256,6 +265,12 @@ async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
             "rc-service rsyslog status": NO_SERVICE,
             "rc-service syslog-ng status": NO_SERVICE,
             "rc-service syslog status": STARTED,
+            # No findmnt in busybox: mount options come from /proc/mounts.
+            "cat -- /proc/mounts": ok(
+                "/dev/vda3 / ext4 rw,relatime 0 0\n"
+                "devtmpfs /dev devtmpfs rw,nosuid,noexec,relatime,size=10240k 0 0\n"
+                "shm /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime 0 0\n"
+            ),
             # Stock Alpine has no gshadow, sudo, /etc/crontab or login.defs.
             "stat -c %a -- /etc/gshadow": MISSING_FILE,
             "stat -c %a -- /etc/sudoers": MISSING_FILE,
@@ -301,10 +316,17 @@ async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
     ):
         assert statuses[rule] == ResultStatus.PASS, rule
     assert statuses["updates.automatic-security-updates"] == ResultStatus.NOT_APPLICABLE
+    assert statuses["filesystem.dev-shm-nosuid-nodev"] == ResultStatus.PASS
+    assert statuses["filesystem.dev-shm-noexec"] == ResultStatus.PASS
+    # Without a /tmp line, /tmp is on the root filesystem: its options do not count.
+    assert statuses["filesystem.tmp-nosuid-nodev"] == ResultStatus.FAIL
+    assert statuses["filesystem.tmp-noexec"] == ResultStatus.FAIL
 
 
 DEBIAN = 'ID=debian\nVERSION_ID="12"\n'
-DEBIAN_TOOLS = "/usr/bin:\ncat\nfind\ngetent\nss\nstat\nsystemctl\nsysctl\ntest\n/usr/sbin:\nsshd\n"
+DEBIAN_TOOLS = (
+    "/usr/bin:\ncat\nfind\nfindmnt\ngetent\nss\nstat\nsystemctl\nsysctl\ntest\n/usr/sbin:\nsshd\n"
+)
 
 
 async def test_group_readable_host_key_fails_outside_rhel() -> None:
@@ -504,3 +526,40 @@ async def test_similar_ports_and_udp_are_not_cleartext_listeners() -> None:
     )
     statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {"ss -lntu": ss})
     assert statuses["network.no-cleartext-services"] == ResultStatus.PASS
+
+
+async def test_separate_hardened_tmp_passes() -> None:
+    tmp = ok("/tmp   rw,nosuid,nodev,noexec,size=1048576k,inode64\n")
+    statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {"findmnt -n -o TARGET,OPTIONS -T /tmp": tmp})
+    assert statuses["filesystem.tmp-nosuid-nodev"] == ResultStatus.PASS
+    assert statuses["filesystem.tmp-noexec"] == ResultStatus.PASS
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "/tmp rw,nodev,relatime\n",  # nosuid missing
+        "/tmp rw,nosuid,relatime\n",  # nodev missing
+        "/ rw,nosuid,nodev,noexec\n",  # options of the root filesystem
+        "/tmpfs rw,nosuid,nodev\n",  # another mount point
+    ],
+)
+async def test_tmp_needs_its_own_mount_with_both_options(options: str) -> None:
+    statuses = await _audit(
+        DEBIAN, DEBIAN_TOOLS, {"findmnt -n -o TARGET,OPTIONS -T /tmp": ok(options)}
+    )
+    assert statuses["filesystem.tmp-nosuid-nodev"] == ResultStatus.FAIL
+
+
+async def test_mount_options_fall_back_to_proc_mounts_without_findmnt() -> None:
+    tools = DEBIAN_TOOLS.replace("findmnt\n", "")
+    mounts = ok(
+        "/dev/sda1 / ext4 rw,relatime 0 0\n"
+        "tmpfs /tmp tmpfs rw,nosuid,nodev,noexec 0 0\n"
+        "tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n"
+    )
+    statuses = await _audit(DEBIAN, tools, {"cat -- /proc/mounts": mounts})
+    assert statuses["filesystem.tmp-nosuid-nodev"] == ResultStatus.PASS
+    assert statuses["filesystem.tmp-noexec"] == ResultStatus.PASS
+    assert statuses["filesystem.dev-shm-nosuid-nodev"] == ResultStatus.PASS
+    assert statuses["filesystem.dev-shm-noexec"] == ResultStatus.FAIL

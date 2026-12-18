@@ -95,11 +95,16 @@ container hosts and VPN gateways need forwarding.
 `fix` names a typed handler and its parameters; phase 3 will implement them. Types in use:
 `file_permissions` (path, mode), `sysctl` (key, value, persisted in `/etc/sysctl.d`),
 `sshd_option` (option, value, written to `sshd_config`, always with `affects_ssh`),
-`login_defs` (key, value in `/etc/login.defs`) and `service_state` (unit, state).
+`login_defs` (key, value in `/etc/login.defs`), `service_state` (unit, state) and
+`mount_options` (path, options to add in `/etc/fstab`).
 
 "Any of these daemons" rules (time sync, persistent logs, dnf-automatic) chain one
 `systemctl is-active` per unit: every link but the last accepts only exit 0, so an inactive
 or unknown unit moves on to the next, and the last link judges with its own `note`.
+
+Mount rules read `findmnt -n -o TARGET,OPTIONS -T <path>` and require TARGET to be the
+path itself: when `/tmp` is not its own mount, the root filesystem's options do not count.
+Without findmnt (busybox) they fall back to `/proc/mounts`.
 
 `filesystem.world-writable-files` scans the root filesystem with `find -xdev`; it needs
 sudo, is strict-only and has a 120 s timeout.
