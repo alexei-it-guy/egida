@@ -105,3 +105,17 @@ async def test_discovery_and_rule_errors_are_listed() -> None:
     report = await run_audit(TARGET, [_rule("kernel.aslr")], host)
     assert report.results[0].status == ResultStatus.ERROR
     assert "kernel.aslr: SSH channel error: EOFError" in report.execution_errors
+
+
+async def test_known_facts_skip_a_second_discovery() -> None:
+    first = FakeHost(_aslr())
+    report = await run_audit(TARGET, [_rule("kernel.aslr")], first)
+    facts = report.target_facts
+    assert facts is not None
+
+    second = FakeHost(_aslr())
+    again = await run_audit(TARGET, [_rule("kernel.aslr")], second, facts=facts)
+
+    assert again.target_facts is facts
+    assert all("os-release" not in command for command in second.commands)
+    assert again.results[0].status == ResultStatus.PASS
