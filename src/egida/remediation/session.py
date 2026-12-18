@@ -40,13 +40,14 @@ class ApplySession:
     run: ApplyRun | None = None
 
 
-async def _authorized(
+async def authorized_context(
     executor: Executor,
     host: str,
     prompt: bool,
     password_reader: Callable[[str], str] | None,
     login: Login,
 ) -> tuple[FixContext, PrivilegeManager, PrivilegeLevel]:
+    """Discover the host and authorize full sudo once; the caller closes the manager."""
     environment = EnvironmentExecutor(executor)
     facts = await discover(environment)
     manager = PrivilegeManager(
@@ -93,7 +94,7 @@ async def remediate(
 
     ``confirm`` sees the plan before anything is written; returning False applies nothing.
     """
-    ctx, manager, level = await _authorized(
+    ctx, manager, level = await authorized_context(
         executor, host, prompt, password_reader, login or Login()
     )
     try:
@@ -124,7 +125,9 @@ async def undo(
         raise ApplyError("this manifest belongs to a host with a different host key")
     if login.reconnect is None and any(change.affects_ssh for change in run.applied):
         raise ApplyError("undoing SSH changes needs the new-connection test")
-    ctx, manager, _level = await _authorized(executor, run.host, prompt, password_reader, login)
+    ctx, manager, _level = await authorized_context(
+        executor, run.host, prompt, password_reader, login
+    )
     ctx.run_id = run.run_id
     try:
         undone = await undo_run(run, ctx)
