@@ -24,6 +24,11 @@ The full plan lives in the design document of the Linux Hardening project.
 30–40 rules across SSH, accounts, sudo, sysctl, firewall, services, files, updates,
 logging and mounts; HTML/JSON reports with score and branding.
 
+- Done: SSH options and crypto, host-key and config permissions, kernel and network
+  sysctl (29 rules).
+- Next: account and sudoers file permissions, password ageing, world-writable files
+  (strict, 120 s timeout), time sync, syslog and automatic updates.
+
 ## Phase 3 — apply mode
 
 Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback.sh`,

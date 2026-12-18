@@ -82,4 +82,19 @@ files (`/etc/shadow`, `/etc/gshadow`, host and user private keys) can be inspect
 
 `profiles/*.yaml` can list `rules`, `select` every rule tagged with a name in its
 `profiles` field, and `extends` another profile. Shipped: `essential`, `recommended`
-(default), `strict`, plus `basic` and `standard` for compatibility.
+(default), `strict`, plus `basic` (alias of `essential`) and `standard` (alias of `strict`)
+for compatibility.
+
+Rules that would break a legitimate role list it in `conflicts_with_roles` and stay out of
+`recommended`: `network.ip-forwarding-disabled` is strict-only because routers, hypervisors,
+container hosts and VPN gateways need forwarding.
+
+## Fix metadata
+
+`fix` names a typed handler and its parameters; phase 3 will implement them. Types in use:
+`file_permissions` (path, mode), `sysctl` (key, value, persisted in `/etc/sysctl.d`) and
+`sshd_option` (option, value, written to `sshd_config`, always with `affects_ssh`).
+
+SSH option rules read `sshd -T` (effective config) and fall back to `sshd_config` when it
+fails; an unset option is judged by its OpenSSH default (`missing: pass` or `fail`). Cipher,
+MAC and KEX defaults depend on the OpenSSH version, so their fallback is MANUAL.

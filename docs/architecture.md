@@ -77,7 +77,8 @@ The engine evaluates a rule as follows:
 5. `collect: true` gives MANUAL with evidence; otherwise parse, select and compare.
 
 Fields `fix`, `flags`, `preconditions` and `conflicts_with_roles` are validated and kept
-for the remediation engine, which does not exist yet.
+for the remediation engine, which does not exist yet. Fix types in the catalogue:
+`file_permissions`, `sysctl` and `sshd_option` (see `docs/rules.md`).
 
 ## Discovery
 

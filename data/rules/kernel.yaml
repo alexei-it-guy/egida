@@ -21,3 +21,141 @@ rules:
     tags: [kernel, sysctl]
     profiles: [essential, recommended, strict]
     fix: {type: sysctl, params: {key: kernel.randomize_va_space, value: "2"}}
+
+  - id: kernel.dmesg-restricted
+    title: Unprivileged users cannot read the kernel log
+    description: >-
+      The kernel log can reveal addresses and hardware details useful to an attacker.
+    category: kernel
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n kernel.dmesg_restrict
+      parse: raw
+      expect: {operator: equals, value: "1"}
+      fallback:
+        command: cat -- /proc/sys/kernel/dmesg_restrict
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "1"}
+        note: read from /proc/sys/kernel/dmesg_restrict; a missing file means this kernel has no such parameter
+    remediation: Set kernel.dmesg_restrict = 1 in a sysctl.d drop-in.
+    references: [https://docs.kernel.org/admin-guide/sysctl/kernel.html#dmesg-restrict]
+    tags: [kernel, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: kernel.dmesg_restrict, value: "1"}}
+
+  - id: kernel.kptr-restricted
+    title: Kernel pointers are hidden from unprivileged users
+    description: >-
+      Exposed kernel addresses defeat KASLR and make kernel exploits easier.
+    category: kernel
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n kernel.kptr_restrict
+      parse: raw
+      expect: {operator: numeric_gte, value: "1"}
+      fallback:
+        command: cat -- /proc/sys/kernel/kptr_restrict
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: numeric_gte, value: "1"}
+        note: read from /proc/sys/kernel/kptr_restrict; a missing file means this kernel has no such parameter
+    remediation: Set kernel.kptr_restrict = 1 (or 2) in a sysctl.d drop-in.
+    references: [https://docs.kernel.org/admin-guide/sysctl/kernel.html#kptr-restrict]
+    tags: [kernel, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: kernel.kptr_restrict, value: "1"}}
+
+  - id: kernel.unprivileged-bpf-disabled
+    title: Unprivileged users cannot load BPF programs
+    description: >-
+      Unprivileged BPF has been the entry point of several kernel privilege escalations.
+    category: kernel
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n kernel.unprivileged_bpf_disabled
+      parse: raw
+      expect: {operator: numeric_gte, value: "1"}
+      fallback:
+        command: cat -- /proc/sys/kernel/unprivileged_bpf_disabled
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: numeric_gte, value: "1"}
+        note: read from /proc/sys/kernel/unprivileged_bpf_disabled; a missing file means this kernel has no such parameter
+    remediation: Set kernel.unprivileged_bpf_disabled = 2 in a sysctl.d drop-in; 1 cannot be undone without a reboot.
+    references: [https://docs.kernel.org/admin-guide/sysctl/kernel.html#unprivileged-bpf-disabled]
+    tags: [kernel, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: kernel.unprivileged_bpf_disabled, value: "2"}}
+
+  - id: kernel.suid-dumpable-disabled
+    title: Set-user-ID programs do not write core dumps
+    description: >-
+      Core dumps of privileged programs can contain secrets read from protected files.
+    category: kernel
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n fs.suid_dumpable
+      parse: raw
+      expect: {operator: equals, value: "0"}
+      fallback:
+        command: cat -- /proc/sys/fs/suid_dumpable
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "0"}
+        note: read from /proc/sys/fs/suid_dumpable; a missing file means this kernel has no such parameter
+    remediation: Set fs.suid_dumpable = 0 in a sysctl.d drop-in.
+    references: [https://docs.kernel.org/admin-guide/sysctl/fs.html#suid-dumpable]
+    tags: [kernel, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: fs.suid_dumpable, value: "0"}}
+
+  - id: kernel.protected-symlinks
+    title: Symlinks in sticky directories are protected
+    description: >-
+      Blocks the classic /tmp symlink race used to make privileged programs overwrite files.
+    category: kernel
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n fs.protected_symlinks
+      parse: raw
+      expect: {operator: equals, value: "1"}
+      fallback:
+        command: cat -- /proc/sys/fs/protected_symlinks
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "1"}
+        note: read from /proc/sys/fs/protected_symlinks; a missing file means this kernel has no such parameter
+    remediation: Set fs.protected_symlinks = 1 in a sysctl.d drop-in.
+    references: [https://docs.kernel.org/admin-guide/sysctl/fs.html#protected-symlinks]
+    tags: [kernel, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: fs.protected_symlinks, value: "1"}}
+
+  - id: kernel.protected-hardlinks
+    title: Hardlinks to files of other users are restricted
+    description: >-
+      Stops users from hardlinking privileged files they cannot write, a common escalation step.
+    category: kernel
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n fs.protected_hardlinks
+      parse: raw
+      expect: {operator: equals, value: "1"}
+      fallback:
+        command: cat -- /proc/sys/fs/protected_hardlinks
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "1"}
+        note: read from /proc/sys/fs/protected_hardlinks; a missing file means this kernel has no such parameter
+    remediation: Set fs.protected_hardlinks = 1 in a sysctl.d drop-in.
+    references: [https://docs.kernel.org/admin-guide/sysctl/fs.html#protected-hardlinks]
+    tags: [kernel, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: fs.protected_hardlinks, value: "1"}}
