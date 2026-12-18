@@ -11,8 +11,16 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     import asyncssh
 
+import egida.execution.ssh as ssh_module
 from egida.core.exceptions import HostKeyValidationError, TargetConnectionError
-from egida.execution.ssh import SSHExecutor, parse_proxy_jump
+from egida.execution.ssh import (
+    SSHExecutor,
+    _application_data_dir,
+    enroll_unknown_host_keys,
+    host_key_state,
+    parse_proxy_jump,
+    probe_host_key,
+)
 
 
 class FakeKey:
@@ -114,6 +122,21 @@ async def test_connection_options_are_strict(known_hosts: str) -> None:
     assert executor.host_key_fingerprint == "ssh-ed25519 SHA256:fake"
 
 
+async def test_password_is_passed_only_to_the_target_connection(known_hosts: str) -> None:
+    jump, target = FakeConnection(), FakeConnection()
+    connector = FakeConnector(jump, target)
+    await _executor(
+        known_hosts,
+        connector,
+        proxy_jump="bastion@gw",
+        password="ssh-secret",
+    )
+    jump_options = connector.calls[0][1]
+    target_options = connector.calls[1][1]
+    assert "password" not in jump_options
+    assert target_options["password"] == "ssh-secret"
+
+
 async def test_proxy_jump_uses_same_known_hosts_and_tunnel(known_hosts: str) -> None:
     jump, target = FakeConnection(), FakeConnection()
     connector = FakeConnector(jump, target)
@@ -190,6 +213,40 @@ def test_parse_proxy_jump_rejects_invalid_target() -> None:
         parse_proxy_jump("example.org")
 
 
+def test_egida_host_key_store_uses_platform_data_directories() -> None:
+    home = Path.home()
+    local_app_data = home / "local-app-data"
+    assert (
+        _application_data_dir("win32", home, {"LOCALAPPDATA": str(local_app_data)})
+        == local_app_data / "EGIDA"
+    )
+    assert _application_data_dir("darwin", home, {}) == (
+        home / "Library" / "Application Support" / "EGIDA"
+    )
+    xdg_data_home = home / "xdg-data"
+    assert (
+        _application_data_dir("linux", home, {"XDG_DATA_HOME": str(xdg_data_home)})
+        == xdg_data_home / "egida"
+    )
+    assert _application_data_dir("linux", home, {}) == home / ".local" / "share" / "egida"
+
+
+async def test_missing_default_host_key_store_is_created(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "EGIDA" / "known_hosts"
+    monkeypatch.setattr(ssh_module, "DEFAULT_KNOWN_HOSTS", path)
+    connector = FakeConnector(FakeConnection())
+
+    executor = await SSHExecutor.connect(
+        "web01", "auditor", known_hosts=str(path), connector=connector
+    )
+
+    assert path.is_file()
+    assert path.read_text(encoding="utf-8") == ""
+    await executor.close()
+
+
 # --- Real protocol tests against an in-process AsyncSSH server -------------------------
 
 
@@ -239,7 +296,24 @@ async def ssh_server(tmp_path: Path) -> Any:
 
 
 async def _real_connect(**options: Any) -> Any:
-    return await asyncssh.connect(password="pw", client_keys=None, agent_path=None, **options)
+    return await asyncssh.connect(client_keys=None, agent_path=None, **options)
+
+
+async def test_real_server_rejects_missing_password(ssh_server: Any) -> None:
+    port, known, _host_key = ssh_server
+
+    async def connector(host: str, **options: Any) -> Any:
+        options.pop("agent_path", None)
+        return await _real_connect(host=host, **options)
+
+    with pytest.raises(TargetConnectionError, match="authentication"):
+        await SSHExecutor.connect(
+            "127.0.0.1",
+            "auditor",
+            port=port,
+            known_hosts=known,
+            connector=connector,
+        )
 
 
 async def test_real_server_runs_commands_and_reports_fingerprint(ssh_server: Any) -> None:
@@ -250,7 +324,12 @@ async def test_real_server_runs_commands_and_reports_fingerprint(ssh_server: Any
         return await _real_connect(host=host, **options)
 
     executor = await SSHExecutor.connect(
-        "127.0.0.1", "auditor", port=port, known_hosts=known, connector=connector
+        "127.0.0.1",
+        "auditor",
+        port=port,
+        known_hosts=known,
+        password="pw",
+        connector=connector,
     )
     try:
         assert executor.host_key_fingerprint == (
@@ -281,3 +360,157 @@ async def test_real_server_with_unknown_key_is_rejected(ssh_server: Any, tmp_pat
         await SSHExecutor.connect(
             "127.0.0.1", "auditor", port=port, known_hosts=str(other), connector=connector
         )
+
+
+async def test_unknown_host_key_requires_acceptance_before_saving_or_authentication(
+    tmp_path: Path,
+) -> None:
+    auth_attempts: list[str] = []
+
+    class TrackingServer(_Server):
+        def begin_auth(self, username: str) -> bool:
+            auth_attempts.append(username)
+            return True
+
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.listen(
+        "127.0.0.1", 0, server_host_keys=[host_key], server_factory=TrackingServer
+    )
+    port = server.sockets[0].getsockname()[1]
+    known = tmp_path / ".ssh" / "known_hosts"
+    try:
+        probe = await probe_host_key("127.0.0.1", port, 3)
+        assert probe.fingerprint.endswith(host_key.convert_to_public().get_fingerprint("sha256"))
+        assert auth_attempts == []
+
+        async def reject(_probe: Any) -> bool:
+            return False
+
+        accepted = await enroll_unknown_host_keys(
+            host="127.0.0.1",
+            port=port,
+            known_hosts=str(known),
+            timeout=3,
+            confirm=reject,
+        )
+        assert accepted is False
+        assert not known.exists()
+        assert auth_attempts == []
+
+        async def accept(_probe: Any) -> bool:
+            return True
+
+        accepted = await enroll_unknown_host_keys(
+            host="127.0.0.1",
+            port=port,
+            known_hosts=str(known),
+            timeout=3,
+            confirm=accept,
+        )
+        assert accepted is True
+        assert host_key_state(probe, str(known)) == "trusted"
+        assert auth_attempts == []
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_changed_host_key_is_not_offered_for_replacement(
+    ssh_server: Any, tmp_path: Path
+) -> None:
+    port, _known, _host_key = ssh_server
+    changed = tmp_path / "known_hosts"
+    other_key = asyncssh.generate_private_key("ssh-ed25519")
+    changed.write_text(
+        f"[127.0.0.1]:{port} {other_key.export_public_key().decode()}",
+        encoding="utf-8",
+    )
+    original = changed.read_text(encoding="utf-8")
+    prompted = False
+
+    async def confirm(_probe: Any) -> bool:
+        nonlocal prompted
+        prompted = True
+        return True
+
+    with pytest.raises(HostKeyValidationError, match="does not match"):
+        await enroll_unknown_host_keys(
+            host="127.0.0.1",
+            port=port,
+            known_hosts=str(changed),
+            timeout=3,
+            confirm=confirm,
+        )
+    assert prompted is False
+    assert changed.read_text(encoding="utf-8") == original
+
+
+async def test_proxy_jump_keys_are_confirmed_before_target_authentication(
+    tmp_path: Path,
+) -> None:
+    target_auth_attempts: list[str] = []
+    client_key = asyncssh.generate_private_key("ssh-ed25519")
+    client_public_key = client_key.convert_to_public().export_public_key()
+    jump_host_key = asyncssh.generate_private_key("ssh-ed25519")
+    target_host_key = asyncssh.generate_private_key("ssh-ed25519")
+
+    class JumpServer(asyncssh.SSHServer):
+        def begin_auth(self, _username: str) -> bool:
+            return True
+
+        def public_key_auth_supported(self) -> bool:
+            return True
+
+        def validate_public_key(self, _username: str, key: Any) -> bool:
+            return key.export_public_key() == client_public_key
+
+        def connection_requested(
+            self, _host: str, _port: int, _orig_host: str, _orig_port: int
+        ) -> bool:
+            return True
+
+    class TrackingTargetServer(_Server):
+        def begin_auth(self, username: str) -> bool:
+            target_auth_attempts.append(username)
+            return True
+
+    jump_server = await asyncssh.listen(
+        "127.0.0.1", 0, server_host_keys=[jump_host_key], server_factory=JumpServer
+    )
+    target_server = await asyncssh.listen(
+        "127.0.0.1",
+        0,
+        server_host_keys=[target_host_key],
+        server_factory=TrackingTargetServer,
+    )
+    jump_port = jump_server.sockets[0].getsockname()[1]
+    target_port = target_server.sockets[0].getsockname()[1]
+    key_file = tmp_path / "client_key"
+    key_file.write_bytes(client_key.export_private_key())
+    known = tmp_path / "known_hosts"
+    confirmations: list[tuple[str, int]] = []
+
+    async def accept(probe: Any) -> bool:
+        confirmations.append((probe.host, probe.port))
+        return True
+
+    try:
+        accepted = await enroll_unknown_host_keys(
+            host="127.0.0.1",
+            port=target_port,
+            known_hosts=str(known),
+            timeout=3,
+            confirm=accept,
+            key_filename=str(key_file),
+            allow_agent=False,
+            proxy_jump=f"bastion@127.0.0.1:{jump_port}",
+        )
+        assert accepted is True
+        assert confirmations == [("127.0.0.1", jump_port), ("127.0.0.1", target_port)]
+        assert target_auth_attempts == []
+        assert known.exists()
+    finally:
+        jump_server.close()
+        target_server.close()
+        await jump_server.wait_closed()
+        await target_server.wait_closed()

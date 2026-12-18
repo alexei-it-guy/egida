@@ -4,10 +4,13 @@ One connection carries every command of an audit; AsyncSSH opens a new channel p
 command, so several commands can run at once over the same session.
 """
 
+import os
+import sys
 import warnings
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 with warnings.catch_warnings():
     # cryptography warns about DSA support at import time; EGIDA never offers DSA keys.
@@ -17,10 +20,51 @@ with warnings.catch_warnings():
 from egida.core.exceptions import HostKeyValidationError, TargetConnectionError
 from egida.execution.base import ExecutionResult, Executor
 
-DEFAULT_KNOWN_HOSTS = Path.home() / ".ssh" / "known_hosts"
+
+def _application_data_dir(system: str, home: Path, environment: Mapping[str, str]) -> Path:
+    if system == "win32":
+        local_app_data = Path(environment.get("LOCALAPPDATA") or "")
+        if not local_app_data.is_absolute():
+            local_app_data = home / "AppData" / "Local"
+        return local_app_data / "EGIDA"
+    if system == "darwin":
+        return home / "Library" / "Application Support" / "EGIDA"
+    xdg_data_home = Path(environment.get("XDG_DATA_HOME") or "")
+    if not xdg_data_home.is_absolute():
+        xdg_data_home = home / ".local" / "share"
+    return xdg_data_home / "egida"
+
+
+DEFAULT_KNOWN_HOSTS = _application_data_dir(sys.platform, Path.home(), os.environ) / "known_hosts"
 KEEPALIVE_SECONDS = 30
 
 Connector = Callable[..., Awaitable[Any]]
+HostKeyState = Literal["trusted", "managed", "unknown", "changed", "revoked"]
+
+
+@dataclass(frozen=True)
+class HostKeyProbe:
+    host: str
+    address: str
+    port: int
+    key: Any
+
+    @property
+    def fingerprint(self) -> str:
+        return fingerprint(self.key)
+
+
+class _HostKeyProbeClient(asyncssh.SSHClient):
+    def __init__(self) -> None:
+        self.host = ""
+        self.address = ""
+        self.key: Any | None = None
+
+    def validate_host_public_key(self, host: str, addr: str, _port: int, key: Any) -> bool:
+        self.host = host
+        self.address = addr
+        self.key = key
+        return False
 
 
 def parse_proxy_jump(value: str) -> tuple[str, str, int]:
@@ -78,12 +122,184 @@ def validate_known_hosts(path: str) -> None:
             ) from exc
 
 
+def _ensure_default_known_hosts(path: Path) -> None:
+    if path != DEFAULT_KNOWN_HOSTS or path.exists():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(descriptor)
+    except FileExistsError:
+        return
+    except OSError as exc:
+        raise HostKeyValidationError(
+            f"could not create EGIDA's known_hosts file {path}: {type(exc).__name__}"
+        ) from exc
+
+
+async def probe_host_key(
+    host: str, port: int, timeout: float, *, tunnel: Any | None = None
+) -> HostKeyProbe:
+    """Fetch a server key without offering credentials or accepting the key."""
+    client = _HostKeyProbeClient()
+    options: dict[str, Any] = {
+        "username": "egida-host-key-probe",
+        "port": port,
+        "known_hosts": [],
+        "client_factory": lambda: client,
+        "client_keys": [],
+        "agent_path": None,
+        "password_auth": False,
+        "public_key_auth": False,
+        "kbdint_auth": False,
+        "connect_timeout": timeout,
+        "login_timeout": timeout,
+        "config": [],
+    }
+    if tunnel is not None:
+        options["tunnel"] = tunnel
+    try:
+        await asyncssh.connect(host, **options)
+    except asyncssh.HostKeyNotVerifiable as exc:
+        if client.key is None:
+            raise HostKeyValidationError(f"could not retrieve the host key for {host}") from exc
+        return HostKeyProbe(host, client.address, port, client.key)
+    except (asyncssh.Error, OSError, TimeoutError) as exc:
+        raise _translate(exc, "egida-host-key-probe", host, port) from exc
+    raise HostKeyValidationError(f"host key probe unexpectedly accepted {host}")
+
+
+def host_key_state(probe: HostKeyProbe, known_hosts_path: str) -> HostKeyState:
+    """Classify a key against known_hosts without weakening its trust policy."""
+    path = Path(known_hosts_path)
+    if path.exists():
+        validate_known_hosts(known_hosts_path)
+        known_hosts = asyncssh.read_known_hosts(known_hosts_path)
+    else:
+        known_hosts = asyncssh.read_known_hosts([])
+
+    (
+        trusted_keys,
+        ca_keys,
+        revoked_keys,
+        x509_certs,
+        revoked_certs,
+        x509_subjects,
+        revoked_subjects,
+    ) = known_hosts.match(probe.host, probe.address, probe.port)
+    key_data = probe.key.export_public_key()
+    if any(key.export_public_key() == key_data for key in revoked_keys):
+        return "revoked"
+    if any(key.export_public_key() == key_data for key in trusted_keys):
+        return "trusted"
+    if revoked_keys or revoked_certs or revoked_subjects:
+        return "revoked"
+    if trusted_keys:
+        return "changed"
+    if ca_keys or x509_certs or x509_subjects:
+        return "managed"
+    return "unknown"
+
+
+def save_host_key(probe: HostKeyProbe, known_hosts_path: str) -> None:
+    """Append a user-approved host key, refusing to replace any existing trust entry."""
+    state = host_key_state(probe, known_hosts_path)
+    if state in {"trusted", "managed"}:
+        return
+    if state != "unknown":
+        raise HostKeyValidationError(
+            f"host key for {probe.host} does not match known_hosts; refusing to replace it"
+        )
+
+    path = Path(known_hosts_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        host_pattern = probe.host if probe.port == 22 else f"[{probe.host}]:{probe.port}"
+        key_line = probe.key.export_public_key().decode("ascii").strip()
+        separator = "" if not existing or existing.endswith(("\n", "\r")) else "\n"
+        descriptor = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, "a", encoding="utf-8") as known_hosts:
+            known_hosts.write(f"{separator}{host_pattern} {key_line}\n")
+            known_hosts.flush()
+            os.fsync(known_hosts.fileno())
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HostKeyValidationError(
+            f"could not save the host key to {known_hosts_path}: {type(exc).__name__}"
+        ) from exc
+
+
+async def enroll_unknown_host_keys(
+    *,
+    host: str,
+    port: int,
+    known_hosts: str,
+    timeout: float,
+    confirm: Callable[[HostKeyProbe], Awaitable[bool]],
+    key_filename: str | None = None,
+    allow_agent: bool = True,
+    proxy_jump: str | None = None,
+) -> bool:
+    """Prompt for unknown target/jump keys before any target credentials are sent."""
+
+    async def enroll(probe: HostKeyProbe) -> bool:
+        state = host_key_state(probe, known_hosts)
+        if state in {"trusted", "managed"}:
+            return True
+        if state == "changed":
+            raise HostKeyValidationError(
+                f"host key for {probe.host} does not match known_hosts; "
+                "verify it before changing the stored key"
+            )
+        if state == "revoked":
+            raise HostKeyValidationError(f"host key for {probe.host} is revoked")
+        if not await confirm(probe):
+            return False
+        save_host_key(probe, known_hosts)
+        return True
+
+    jump_connection: Any | None = None
+    if proxy_jump:
+        try:
+            jump_user, jump_host, jump_port = parse_proxy_jump(proxy_jump)
+        except ValueError as exc:
+            raise HostKeyValidationError(str(exc)) from exc
+
+        jump_probe = await probe_host_key(jump_host, jump_port, timeout)
+        if not await enroll(jump_probe):
+            return False
+        try:
+            jump_connection = await asyncssh.connect(
+                jump_host,
+                **_connection_options(
+                    user=jump_user,
+                    port=jump_port,
+                    known_hosts=known_hosts,
+                    key_filename=key_filename,
+                    password=None,
+                    timeout=timeout,
+                    allow_agent=allow_agent,
+                ),
+            )
+        except (asyncssh.Error, OSError, TimeoutError) as exc:
+            raise _translate(exc, jump_user, jump_host, jump_port, " (jump host)") from exc
+
+    try:
+        target_probe = await probe_host_key(host, port, timeout, tunnel=jump_connection)
+        return await enroll(target_probe)
+    finally:
+        if jump_connection is not None:
+            jump_connection.close()
+            await jump_connection.wait_closed()
+
+
 def _connection_options(
     *,
     user: str,
     port: int,
     known_hosts: str,
     key_filename: str | None,
+    password: str | None,
     timeout: float,
     allow_agent: bool,
 ) -> dict[str, Any]:
@@ -100,6 +316,8 @@ def _connection_options(
     }
     if key_filename:
         options["client_keys"] = [key_filename]
+    if password is not None:
+        options["password"] = password
     if not allow_agent:
         options["agent_path"] = None
     return options
@@ -149,9 +367,14 @@ class SSHExecutor(Executor):
         timeout: float = 10.0,
         allow_agent: bool = True,
         proxy_jump: str | None = None,
+        password: str | None = None,
         connector: Connector | None = None,
     ) -> "SSHExecutor":
-        if not known_hosts or not Path(known_hosts).is_file():
+        if not known_hosts:
+            raise HostKeyValidationError("an existing known_hosts file is required")
+        known_hosts_path = Path(known_hosts)
+        _ensure_default_known_hosts(known_hosts_path)
+        if not known_hosts_path.is_file():
             raise HostKeyValidationError("an existing known_hosts file is required")
         validate_known_hosts(known_hosts)
         connect_with = connector or asyncssh.connect
@@ -169,6 +392,7 @@ class SSHExecutor(Executor):
                         port=jump_port,
                         known_hosts=known_hosts,
                         key_filename=key_filename,
+                        password=None,
                         timeout=timeout,
                         allow_agent=allow_agent,
                     ),
@@ -180,6 +404,7 @@ class SSHExecutor(Executor):
             port=port,
             known_hosts=known_hosts,
             key_filename=key_filename,
+            password=password,
             timeout=timeout,
             allow_agent=allow_agent,
         )
