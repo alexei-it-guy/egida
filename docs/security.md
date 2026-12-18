@@ -21,8 +21,13 @@ Changes to targets only happen in apply mode (`egida apply`), never during an au
 - Nothing is written before the plan is shown and confirmed (`--yes` for automation;
   `--non-interactive` without `--yes` applies nothing).
 - Every change is verified by re-running its rule and undone unless it passes.
-- Changes flagged `affects_ssh` are blocked until the anti-lockout flow (server-side
-  rollback timer and a new-connection test) exists; the check runs before any handler.
+- Changes flagged `affects_ssh` only run through the anti-lockout flow: `sshd -t` on the
+  staged file, a server-side watchdog that restores the previous configuration unless
+  confirmed, a reload, and a brand-new SSH connection before confirming. Fix types without
+  that flow are blocked before their handler runs; without a new-connection test every SSH
+  change is blocked. Neither the CLI nor any option can skip it, and undoing an SSH change
+  is guarded the same way. The watchdog script comes from a fixed template; recorded undo
+  steps can never arm a watchdog, confirm a change or write content.
 - File content travels on stdin and is not stored in the manifest. With a sudo password,
   stdin carries the password line first; sudo consumes it and the command reads the rest.
 - The run directory (manifest, CHANGES.md, rollback.sh, local backups) is private to the

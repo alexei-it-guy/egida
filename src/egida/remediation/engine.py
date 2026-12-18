@@ -1,8 +1,9 @@
 """Plan, apply, verify and undo fixes on one connected host.
 
 Every change runs as: back up, apply, verify by re-running the rule's own audit check,
-and undo automatically unless the rule now passes. Changes flagged ``affects_ssh`` are
-blocked until the anti-lockout flow exists; nothing here can skip that check.
+and undo automatically unless the rule now passes. A change flagged ``affects_ssh`` runs
+only through the anti-lockout flow (:mod:`egida.remediation.lockout`): it is blocked unless
+its handler guards SSH, and fails unless the handler returned a guard.
 """
 
 from collections.abc import Callable
@@ -11,19 +12,20 @@ from datetime import UTC, datetime
 from egida.core.engine import evaluate
 from egida.core.models import AuditResult, AuditRule, PrivilegeLevel, ResultStatus
 from egida.remediation import operations as ops
-from egida.remediation.handlers import HANDLERS, FixContext, FixError, Prepared
-from egida.remediation.models import (
-    AppliedChange,
-    ApplyRun,
-    ChangeStatus,
-    PlannedChange,
-    Step,
+from egida.remediation.handlers import HANDLERS, FixContext, FixError, Prepared, backup_name
+from egida.remediation.lockout import (
+    GuardedOutcome,
+    LockoutError,
+    build_guard,
+    run_guarded,
+    watchdog_names,
 )
+from egida.remediation.models import AppliedChange, ApplyRun, ChangeStatus, PlannedChange, Step
+from egida.remediation.steps import run_all, run_step
 
-STEP_TIMEOUT = 30.0
 ANTI_LOCKOUT_REASON = (
-    "changes that affect SSH need the anti-lockout flow (rollback timer and new-connection "
-    "test), which is not available yet"
+    "this fix type affects SSH and has no anti-lockout flow (rollback watchdog and "
+    "new-connection test); it is never applied"
 )
 
 #: Called after every change with the run so far and new local backup copies.
@@ -63,14 +65,14 @@ async def plan_fixes(
 async def _plan_one(change: PlannedChange, ctx: FixContext) -> PlannedChange:
     if not change.fix_type:
         return _with(change, ChangeStatus.UNSUPPORTED, "the rule has no automatic fix")
-    # Checked before any handler runs, so no fix type can bypass it.
-    if change.affects_ssh:
-        return _with(change, ChangeStatus.BLOCKED, ANTI_LOCKOUT_REASON)
     handler = HANDLERS.get(change.fix_type)
     if handler is None:
         return _with(
             change, ChangeStatus.UNSUPPORTED, f"no handler for {change.fix_type} fixes yet"
         )
+    # Checked before the handler runs, so no fix type can bypass it.
+    if change.affects_ssh and not getattr(handler, "guards_ssh", False):
+        return _with(change, ChangeStatus.BLOCKED, ANTI_LOCKOUT_REASON)
     try:
         return await handler.plan(ctx, change)
     except (FixError, ValueError) as exc:
@@ -122,11 +124,14 @@ async def _apply_one(
         change.status, change.error = ChangeStatus.FAILED, str(exc)
         return {}
     change.undo, change.backups = prepared.undo, prepared.backups
+    if change.affects_ssh:
+        await _apply_guarded(change, rule, ctx, level, prepared)
+        return prepared.local_files
     mutated = False
     error: str | None = None
     for step in prepared.steps:
         mutated = mutated or step.mutates
-        error = await run_step(ctx, step)
+        error = await run_step(ctx.executor, step)
         if error:
             break
     if error is None:
@@ -143,7 +148,7 @@ async def _apply_one(
     if not mutated:
         change.status = ChangeStatus.FAILED
         return prepared.local_files
-    undo_error = await run_steps(ctx, prepared.undo)
+    undo_error = await run_all(ctx.executor, prepared.undo)
     if undo_error:
         change.status = ChangeStatus.UNDO_FAILED
         change.error = f"{error}; undo failed: {undo_error}"
@@ -152,25 +157,34 @@ async def _apply_one(
     return prepared.local_files
 
 
-async def run_step(ctx: FixContext, step: Step) -> str | None:
-    """Run one write step; returns an error message, or None on success."""
-    if not ops.is_allowed(step.command):
-        return f"not an allowed apply operation: {step.command}"
-    result = await ctx.executor.run(step.command, timeout=STEP_TIMEOUT, stdin=step.stdin)
-    if result.timed_out:
-        return f"timed out: {step.command}"
-    if result.transport_error:
-        return result.transport_error
-    if result.privilege_denied or result.return_code != 0:
-        detail = result.stderr.strip().splitlines()
-        return f"{step.command}: {detail[0] if detail else f'exit {result.return_code}'}"
-    return None
+GUARDED_STATUS = {
+    "applied": ChangeStatus.APPLIED,
+    "failed": ChangeStatus.FAILED,
+    "rolled-back": ChangeStatus.ROLLED_BACK,
+    "undo-failed": ChangeStatus.UNDO_FAILED,
+}
 
 
-async def run_steps(ctx: FixContext, steps: list[Step]) -> str | None:
-    """Run every step even after a failure, so undo restores as much as it can."""
-    errors = [error for step in steps if (error := await run_step(ctx, step))]
-    return "; ".join(errors) or None
+async def _apply_guarded(
+    change: AppliedChange,
+    rule: AuditRule,
+    ctx: FixContext,
+    level: PrivilegeLevel,
+    prepared: Prepared,
+) -> None:
+    if prepared.guard is None:
+        change.status, change.error = ChangeStatus.FAILED, ANTI_LOCKOUT_REASON
+        return
+
+    async def verify() -> str | None:
+        verdict = await evaluate(rule, ctx.executor, level, ctx.facts)
+        change.verification = verdict.status.value
+        if verdict.status == ResultStatus.PASS:
+            return None
+        return f"verification returned {verdict.status.value}"
+
+    outcome = await run_guarded(ctx, prepared.steps, prepared.guard, prepared.undo, verify)
+    change.status, change.error = GUARDED_STATUS[outcome.status], outcome.error
 
 
 def check_undo_steps(run: ApplyRun) -> None:
@@ -179,7 +193,7 @@ def check_undo_steps(run: ApplyRun) -> None:
         for step in change.undo:
             if not ops.is_allowed(step.command):
                 raise ValueError(f"manifest step is not an allowed operation: {step.command}")
-            if step.command.startswith(("tee ", "mkdir ")):
+            if step.command.split()[0] not in ops.UNDO_PROGRAMS:
                 raise ValueError(f"manifest step is not an undo operation: {step.command}")
             if step.command.startswith("chmod ") and not step.command.endswith(
                 f" -- {change.target}"
@@ -190,10 +204,58 @@ def check_undo_steps(run: ApplyRun) -> None:
 
 
 async def undo_run(run: ApplyRun, ctx: FixContext) -> ApplyRun:
-    """Undo the applied changes of an earlier run, newest first."""
+    """Undo the applied changes of an earlier run, newest first.
+
+    Undoing an SSH change is itself guarded: the current configuration is kept as the
+    watchdog's restore copy, and a new connection must succeed afterwards.
+    """
     check_undo_steps(run)
     for change in reversed(run.applied):
-        error = await run_steps(ctx, change.undo)
+        if change.affects_ssh:
+            outcome = await _undo_guarded(change, ctx)
+            change.error = outcome.error
+            if outcome.status == "applied":
+                change.status = ChangeStatus.ROLLED_BACK
+            elif outcome.status == "undo-failed":
+                change.status = ChangeStatus.UNDO_FAILED
+            # Otherwise the undo did not stick and the change is still live: it stays
+            # APPLIED, with the reason, so it can be undone again.
+            continue
+        error = await run_all(ctx.executor, change.undo)
         change.status = ChangeStatus.UNDO_FAILED if error else ChangeStatus.ROLLED_BACK
         change.error = error
     return run
+
+
+async def _undo_guarded(change: AppliedChange, ctx: FixContext) -> GuardedOutcome:
+    undo = change.undo
+    if len(undo) != 3 or not change.backups or not undo[1].command.startswith("mv "):
+        return GuardedOutcome("failed", "unexpected undo steps for an SSH change")
+    backup = change.backups[0]
+    staging = backup.path + ops.STAGING_SUFFIX
+    current_copy = f"{ctx.backup_dir}/{backup_name(change.index, 'undo-' + backup.path)}"
+    try:
+        expected = await ctx.read_file(backup.server_copy)
+        if expected is None:
+            return GuardedOutcome("failed", f"the server backup is gone: {backup.server_copy}")
+        guard = build_guard(
+            ctx,
+            watchdog=watchdog_names(ctx.run_id, ctx.backup_dir, change.index, undo=True),
+            staging=staging,
+            target=backup.path,
+            restore_copy=current_copy,
+            activate=undo[1:],
+            reload=undo[2],
+            expected=expected,
+        )
+        keep_current = Step(command=ops.operation("cp", "-a", "--", backup.path, current_copy))
+    except (FixError, LockoutError, ValueError) as exc:
+        return GuardedOutcome("failed", str(exc))
+    prepare = [keep_current.model_copy(update={"mutates": False}), undo[0]]
+    # Undoing the undo means putting back what is live now.
+    redo = [
+        Step(command=ops.operation("cp", "-a", "--", current_copy, staging)),
+        Step(command=ops.operation("mv", "-f", "--", staging, backup.path)),
+        undo[2],
+    ]
+    return await run_guarded(ctx, prepare, guard, redo)

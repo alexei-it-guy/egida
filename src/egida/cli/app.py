@@ -32,7 +32,7 @@ from egida.rules.loader import load_rules
 
 if TYPE_CHECKING:
     from egida.remediation.models import ApplyRun, PlannedChange
-    from egida.remediation.session import ApplySession
+    from egida.remediation.session import ApplySession, Login
 
 app = typer.Typer(help="EGIDA: Linux server auditing and hardening over SSH.")
 system_app = typer.Typer()
@@ -473,6 +473,14 @@ apply_app = typer.Typer(
 app.add_typer(apply_app, name="apply")
 
 DEFAULT_RUNS_DIR = DEFAULT_KNOWN_HOSTS.parent / "runs"
+RollbackOption = Annotated[
+    int,
+    typer.Option(
+        min=30,
+        max=900,
+        help="Anti-lockout: seconds before the server restores sshd_config unless confirmed.",
+    ),
+]
 RunsDirOption = Annotated[
     Path, typer.Option(help="Where manifest.json, CHANGES.md, rollback.sh and backups go.")
 ]
@@ -522,8 +530,13 @@ def apply_ssh(
     no_agent: NoAgentOption = False,
     non_interactive: NonInteractiveOption = False,
     proxy_jump: Annotated[str | None, typer.Option(help="USER@HOST[:PORT] jump host.")] = None,
+    rollback_seconds: RollbackOption = 120,
 ) -> None:
-    """Fix failing rules on USER@HOST: plan, confirm, back up, apply, verify, record."""
+    """Fix failing rules on USER@HOST: plan, confirm, back up, apply, verify, record.
+
+    SSH changes go through the anti-lockout flow: sshd -t, a server-side rollback watchdog,
+    a reload and a brand-new SSH connection before they are confirmed.
+    """
     from egida.remediation.artifacts import RunRecorder, run_directory
     from egida.remediation.models import ChangeStatus
     from egida.remediation.session import ApplyError, remediate
@@ -531,6 +544,7 @@ def apply_ssh(
     selected = _apply_rules(_project_root(), rules, profile)
     audit_target = _ssh_target(target, known_hosts, key, port, timeout)
     audit_target.proxy_jump = proxy_jump
+    login = _login(audit_target, not no_agent, rollback_seconds)
     recorders: list[RunRecorder] = []
 
     def confirm(plan: "list[PlannedChange]") -> bool:
@@ -563,6 +577,7 @@ def apply_ssh(
                 prompt=not non_interactive,
                 confirm=confirm,
                 recorder=record,
+                login=login,
             )
         finally:
             await executor.close()
@@ -596,8 +611,9 @@ def apply_undo(
     timeout: TimeoutOption = 10.0,
     no_agent: NoAgentOption = False,
     non_interactive: NonInteractiveOption = False,
+    rollback_seconds: RollbackOption = 120,
 ) -> None:
-    """Undo the applied changes of an earlier run, newest first."""
+    """Undo the applied changes of an earlier run, newest first (SSH changes guarded)."""
     from egida.remediation.artifacts import RunRecorder, load_manifest
     from egida.remediation.models import ChangeStatus
     from egida.remediation.session import ApplyError, undo
@@ -619,7 +635,12 @@ def apply_undo(
     async def session() -> "ApplyRun":
         executor = await _open(audit_target, not no_agent)
         try:
-            return await undo(executor, run, prompt=not non_interactive)
+            return await undo(
+                executor,
+                run,
+                prompt=not non_interactive,
+                login=_login(audit_target, not no_agent, rollback_seconds),
+            )
         finally:
             await executor.close()
 
@@ -635,3 +656,28 @@ def apply_undo(
     if failed:
         raise typer.Exit(code=3)
     typer.echo("Every applied change was undone.")
+
+
+def _login(target: AuditTarget, allow_agent: bool, rollback_seconds: int) -> "Login":
+    """New-connection test for the anti-lockout flow: same target, same credentials."""
+    from egida.remediation.session import Login
+
+    async def reconnect() -> str | None:
+        try:
+            probe = await connect(target, allow_agent=allow_agent)
+        except Exception as exc:  # any failure to log in again means "would lock out"
+            return str(exc) or type(exc).__name__
+        try:
+            result = await probe.run("id -u", timeout=target.timeout)
+            if result.return_code != 0:
+                return result.transport_error or f"id -u exited with {result.return_code}"
+            return None
+        finally:
+            await probe.close()
+
+    return Login(
+        reconnect=reconnect,
+        user=target.user,
+        auth="key" if target.key_filename else "agent" if allow_agent else "key",
+        watchdog_seconds=rollback_seconds,
+    )

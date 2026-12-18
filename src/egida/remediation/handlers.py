@@ -14,6 +14,16 @@ from typing import Protocol
 from egida.core.models import TargetFacts
 from egida.execution.base import ExecutionResult, Executor
 from egida.remediation import operations as ops
+from egida.remediation.lockout import (
+    DEFAULT_WATCHDOG_SECONDS,
+    Guard,
+    LockoutError,
+    Reconnect,
+    build_guard,
+    reload_step,
+    ssh_unit,
+    watchdog_names,
+)
 from egida.remediation.models import Backup, ChangeStatus, PlannedChange, Step
 from egida.rules import whitelist
 
@@ -38,6 +48,12 @@ class FixContext:
     run_id: str
     #: Content of managed files after the changes planned so far (preview only).
     preview: dict[str, str | None] = field(default_factory=dict)
+    #: New-connection test for the anti-lockout flow; None blocks every SSH change.
+    reconnect: Reconnect | None = None
+    #: How the workstation logs in, to refuse changes that would lock that login out.
+    login_user: str | None = None
+    login_auth: str | None = None
+    watchdog_seconds: int = DEFAULT_WATCHDOG_SECONDS
 
     @property
     def backup_dir(self) -> str:
@@ -73,6 +89,8 @@ class Prepared:
     backups: list[Backup] = field(default_factory=list)
     #: Local backup copies: file name in the run directory -> original content.
     local_files: dict[str, str] = field(default_factory=dict)
+    #: Anti-lockout steps; required for every change that affects SSH.
+    guard: Guard | None = None
 
 
 class FixHandler(Protocol):
@@ -304,7 +322,136 @@ class LoginDefsHandler:
         return _rewrite(ctx, change, ops.LOGIN_DEFS, before, set_login_defs(before, key, value))
 
 
+SSHD_BEGIN = "# BEGIN EGIDA: managed by egida apply. sshd keeps the first value it reads,"
+SSHD_BEGIN_2 = "# so these lines win over later ones and over sshd_config.d drop-ins."
+SSHD_END = "# END EGIDA"
+_ALGORITHMS = r"[a-z0-9@.-]+(,[a-z0-9@.-]+)*"
+SSHD_OPTIONS: dict[str, re.Pattern[str]] = {
+    "PermitRootLogin": re.compile(r"no|prohibit-password|forced-commands-only"),
+    "PasswordAuthentication": re.compile(r"yes|no"),
+    "PermitEmptyPasswords": re.compile(r"no"),
+    "MaxAuthTries": re.compile(r"[1-9]|10"),
+    "X11Forwarding": re.compile(r"yes|no"),
+    "Ciphers": re.compile(_ALGORITHMS),
+    "MACs": re.compile(_ALGORITHMS),
+    "KexAlgorithms": re.compile(_ALGORITHMS),
+}
+
+
+def set_sshd_option(content: str, option: str, value: str) -> str:
+    """Set ``option`` in EGIDA's block at the top of sshd_config, creating the block."""
+    lines = content.splitlines()
+    if SSHD_BEGIN in lines and SSHD_END in lines[lines.index(SSHD_BEGIN) :]:
+        start = lines.index(SSHD_BEGIN)
+        end = lines.index(SSHD_END, start)
+        block = [
+            line
+            for line in lines[start + 1 : end]
+            if line != SSHD_BEGIN_2 and line.lower().split()[:1] != [option.lower()]
+        ]
+        block.append(f"{option} {value}")
+        lines[start : end + 1] = [SSHD_BEGIN, SSHD_BEGIN_2, *block, SSHD_END]
+    else:
+        lines[:0] = [SSHD_BEGIN, SSHD_BEGIN_2, f"{option} {value}", SSHD_END, ""]
+    return "\n".join(lines) + "\n"
+
+
+class SshdOptionHandler:
+    """sshd_config options, only ever through the anti-lockout flow."""
+
+    fix_type = "sshd_option"
+    guards_ssh = True
+
+    @staticmethod
+    def _params(change: PlannedChange) -> tuple[str, str]:
+        option, value = _text(change.params, "option"), _text(change.params, "value")
+        pattern = SSHD_OPTIONS.get(option)
+        if pattern is None or not pattern.fullmatch(value):
+            raise FixError(f"unsupported sshd setting: {option} {value}")
+        return option, value
+
+    @staticmethod
+    def _would_lock_out(ctx: FixContext, option: str, value: str) -> str | None:
+        user, auth = ctx.login_user, ctx.login_auth
+        if option == "PermitRootLogin" and user == "root":
+            if value in {"no", "forced-commands-only"} or auth == "password":
+                return (
+                    "EGIDA logs in as root: this would lock that login out. Log in as an "
+                    "administrator with sudo and try again"
+                )
+        if option == "PasswordAuthentication" and value == "no" and auth == "password":
+            return "EGIDA logs in with a password: set up a key for this account first"
+        return None
+
+    async def _check(self, ctx: FixContext, option: str, value: str) -> str:
+        if reason := self._would_lock_out(ctx, option, value):
+            raise FixError(reason)
+        if ctx.reconnect is None:
+            raise FixError("no new-connection test is available for the anti-lockout flow")
+        try:
+            return await ssh_unit(ctx)
+        except LockoutError as exc:
+            raise FixError(str(exc)) from exc
+
+    async def plan(self, ctx: FixContext, change: PlannedChange) -> PlannedChange:
+        option, value = self._params(change)
+        await self._check(ctx, option, value)
+        before = await ctx.planned_file(ops.SSHD_CONFIG)
+        if before is None:
+            raise FixError(f"{ops.SSHD_CONFIG} does not exist")
+        after = set_sshd_option(before, option, value)
+        ctx.preview[ops.SSHD_CONFIG] = after
+        guarded = (
+            f"anti-lockout: validated with sshd -t, rolled back after "
+            f"{ctx.watchdog_seconds}s unless a new SSH connection succeeds"
+        )
+        return change.model_copy(
+            update={
+                "target": f"{ops.SSHD_CONFIG} {option}",
+                "diff": file_diff(ops.SSHD_CONFIG, before, after),
+                "status": ChangeStatus.NOOP if before == after else ChangeStatus.READY,
+                "warnings": [*change.warnings, guarded],
+            }
+        )
+
+    async def prepare(self, ctx: FixContext, change: PlannedChange) -> Prepared:
+        option, value = self._params(change)
+        unit = await self._check(ctx, option, value)
+        before = await ctx.read_file(ops.SSHD_CONFIG)
+        if before is None:
+            raise FixError(f"{ops.SSHD_CONFIG} does not exist")
+        after = set_sshd_option(before, option, value)
+        prepared = _rewrite(ctx, change, ops.SSHD_CONFIG, before, after)
+        staging = ops.SSHD_CONFIG + ops.STAGING_SUFFIX
+        server_copy = prepared.backups[0].server_copy
+        reload = reload_step(ctx, unit)
+        # Staging only: nothing live changes before the guard activates the file.
+        stage = [step.model_copy(update={"mutates": False}) for step in prepared.steps[:-1]]
+        activate = [prepared.steps[-1], reload]
+        try:
+            prepared.guard = build_guard(
+                ctx,
+                watchdog=watchdog_names(ctx.run_id, ctx.backup_dir, change.index),
+                staging=staging,
+                target=ops.SSHD_CONFIG,
+                restore_copy=server_copy,
+                activate=activate,
+                reload=reload,
+                expected=after,
+            )
+        except LockoutError as exc:
+            raise FixError(str(exc)) from exc
+        prepared.steps = stage
+        prepared.undo = [*prepared.undo, reload]
+        return prepared
+
+
 HANDLERS: dict[str, FixHandler] = {
     handler.fix_type: handler
-    for handler in (FilePermissionsHandler(), SysctlHandler(), LoginDefsHandler())
+    for handler in (
+        FilePermissionsHandler(),
+        SysctlHandler(),
+        LoginDefsHandler(),
+        SshdOptionHandler(),
+    )
 }

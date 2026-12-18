@@ -21,12 +21,17 @@ BACKUP_ROOT = "/var/backups/egida"
 #: Sorted after distribution files (``99-sysctl.conf``) so its values win at boot.
 SYSCTL_FILE = "/etc/sysctl.d/99-zz-egida-hardening.conf"
 LOGIN_DEFS = "/etc/login.defs"
-MANAGED_FILES = frozenset({LOGIN_DEFS, SYSCTL_FILE})
+SSHD_CONFIG = "/etc/ssh/sshd_config"
+MANAGED_FILES = frozenset({LOGIN_DEFS, SYSCTL_FILE, SSHD_CONFIG})
 STAGING_SUFFIX = ".egida-new"
 
 RUN_ID = r"[0-9]{8}T[0-9]{6}Z"
 _BACKUP_DIR = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}")
 _BACKUP_FILE = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-[A-Za-z0-9._-]+")
+#: Anti-lockout watchdog script and its confirmation marker, per change (and per undo).
+_WATCHDOG = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?watchdog\.sh")
+_MARKER = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?confirmed")
+_WATCHDOG_UNIT = re.compile(rf"egida-watchdog-{RUN_ID}-[0-9]{{2}}(-undo)?")
 #: No setuid or setgid bits, ever: a mode can at most keep the sticky bit.
 _MODE = re.compile(r"[01]?[0-7]{3}")
 _SYSCTL_ASSIGNMENT = re.compile(rf"(?P<key>{SYSCTL_KEY})=-?[0-9]+")
@@ -34,6 +39,12 @@ _SYSCTL_ASSIGNMENT = re.compile(rf"(?P<key>{SYSCTL_KEY})=-?[0-9]+")
 ONE_WAY_SYSCTL = frozenset(
     {"kernel.modules_disabled", "kernel.kexec_load_disabled", "kernel.io_uring_disabled"}
 )
+
+
+def _backup_file(value: str) -> bool:
+    if _BACKUP_FILE.fullmatch(value) is None:
+        return False
+    return _WATCHDOG.fullmatch(value) is None and _MARKER.fullmatch(value) is None
 
 
 def _managed(value: str) -> bool:
@@ -62,7 +73,12 @@ def _full(pattern: re.Pattern[str]) -> Callable[[str], bool]:
 
 PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
     "backup_dir": _full(_BACKUP_DIR),
-    "backup_file": _full(_BACKUP_FILE),
+    "backup_file": _backup_file,
+    "watchdog_file": _full(_WATCHDOG),
+    "marker_file": _full(_MARKER),
+    "watchdog_unit": _full(_WATCHDOG_UNIT),
+    "ssh_unit": lambda value: value in {"ssh", "sshd"},
+    "sshd_staging": lambda value: value == SSHD_CONFIG + STAGING_SUFFIX,
     "managed_file": _managed,
     "staging_file": _staging,
     "sysctl_file": lambda value: value == SYSCTL_FILE,
@@ -83,7 +99,25 @@ OPERATIONS: tuple[CommandSpec, ...] = (
     CommandSpec("rm -f -- {sysctl_file}", "remove the EGIDA sysctl file it created"),
     CommandSpec("chmod {mode} -- {chmod_target}", "change a file mode"),
     CommandSpec("sysctl -w {sysctl_assignment}", "set one kernel parameter now"),
+    # Anti-lockout flow for sshd changes.
+    CommandSpec("sshd -t -f {sshd_staging}", "validate a staged sshd configuration"),
+    CommandSpec("tee -- {watchdog_file}", "write the rollback watchdog (fixed template)"),
+    CommandSpec("tee -- {marker_file}", "confirm a change so the watchdog stands down"),
+    CommandSpec(
+        "systemd-run --unit {watchdog_unit} --collect -- /bin/sh {watchdog_file}",
+        "start the watchdog outside the SSH session (systemd)",
+    ),
+    CommandSpec(
+        "start-stop-daemon --start --background --exec /bin/sh -- {watchdog_file}",
+        "start the watchdog outside the SSH session (OpenRC)",
+    ),
+    CommandSpec("systemctl reload {ssh_unit}", "reload sshd; open sessions stay"),
+    CommandSpec("rc-service sshd reload", "reload sshd on OpenRC"),
 )
+
+#: Operations a recorded undo may contain; anything that arms, confirms or writes content
+#: from stdin is reserved to a live, guarded apply.
+UNDO_PROGRAMS = frozenset({"cp", "mv", "rm", "chmod", "sysctl", "systemctl", "rc-service"})
 
 
 def match(command: str) -> CommandSpec | None:

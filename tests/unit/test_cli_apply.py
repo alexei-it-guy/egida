@@ -78,3 +78,37 @@ def test_rule_selection_is_explicit(host: FakeLinux, tmp_path: Path) -> None:
         app, ["apply", "ssh", "root@web01", "--rules", "nope.rule", "--dry-run"]
     )
     assert unknown.exit_code != 0
+
+
+def test_ssh_fix_runs_the_anti_lockout_flow(
+    host: FakeLinux, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.files["/etc/ssh/sshd_config"] = File("MaxAuthTries 6\n", "644")
+    host.uid, host.sudo = 1000, "nopasswd"
+    attempts: list[str] = []
+
+    async def fake_connect(target: object, **_kwargs: object) -> Executor:
+        attempts.append("new connection")
+        return host
+
+    monkeypatch.setattr(cli_module, "connect", fake_connect)
+    result = CliRunner().invoke(
+        app,
+        [
+            "apply",
+            "ssh",
+            "admin@web01",
+            "--rules",
+            "ssh.max-auth-tries",
+            "--runs-dir",
+            str(tmp_path),
+            "--rollback-seconds",
+            "60",
+            "--yes",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "rolled back after 60s unless a new SSH connection succeeds" in result.output
+    assert attempts == ["new connection"]
+    assert host.sshd_t()["maxauthtries"] == "4"
+    assert host.reloads == 1

@@ -104,8 +104,8 @@ sudoers allowlist printed by `egida privileges sudoers`.
 1. Discover the host and authorize once: root or full sudo (NOPASSWD or a password sent on
    stdin). The audit allowlist cannot write and is refused.
 2. Re-run the selected rules and plan one change per FAIL (`plan_fixes`). A change is
-   `ready`, `noop`, `blocked` or `unsupported`; `affects_ssh` blocks it before any handler
-   runs, because the anti-lockout flow does not exist yet. The plan is a preview: managed
+   `ready`, `noop`, `blocked` or `unsupported`. `affects_ssh` blocks it before the handler
+   runs unless the handler guards SSH (only `sshd_option` does). The plan is a preview: managed
    files are read once and the diffs of several changes to one file stack.
 3. Show the plan and ask (`--yes` for automation, `--dry-run` to stop here).
 4. Apply each ready change in order (`apply_plan`). The handler's `prepare` reads the live
@@ -131,9 +131,43 @@ templates with typed placeholders:
 | `file_permissions` | `chmod`; only removes bits (the sticky bit may be added); never touches setuid/setgid files | `chmod` back to the old mode |
 | `sysctl` | `/etc/sysctl.d/99-zz-egida-hardening.conf` (sorted after the distribution's files) and `sysctl -w` | restore or remove the file, `sysctl -w` the old value |
 | `login_defs` | `/etc/login.defs` | restore the backup |
+| `sshd_option` | EGIDA's block at the top of `/etc/ssh/sshd_config`, guarded (below) | restore the backup and reload, guarded |
 
 Files are rewritten through a staging copy (`cp -a` keeps owner, mode and SELinux
 context, `tee` fills it from stdin, `mv -f` replaces the target), and backed up first into
-`/var/backups/egida/<run id>/` (0700). `sshd_option`, `service_state` and `mount_options`
-have no handler yet and are listed as unsupported.
+`/var/backups/egida/<run id>/` (0700). `service_state` and `mount_options` have no handler
+yet and are listed as unsupported.
+
+### Anti-lockout (`remediation/lockout.py`)
+
+sshd keeps the first value it reads, so `sshd_option` writes a managed `# BEGIN EGIDA` block
+at the very top of `sshd_config`: it wins over later lines and over `sshd_config.d` drop-ins
+(cloud-init's included), and is global because it precedes every `Match`. A change that
+affects SSH runs only through `run_guarded`; without a guard it fails, and without a
+new-connection test (`Login.reconnect`) it is blocked at plan time.
+
+1. Back up, stage, and validate the staged file with `sshd -t -f`; a rejected file never
+   goes live.
+2. Write the watchdog (`NN-watchdog.sh` in the run's backup directory, generated from a
+   fixed template and validated operations) and start it outside the SSH session:
+   `systemd-run --unit egida-watchdog-<run>-NN --collect` or OpenRC's
+   `start-stop-daemon --background`. After `--rollback-seconds` (default 120, 30–900) it
+   restores the backup and reloads sshd unless `NN-confirmed` exists.
+3. Activate (`mv -f`) and reload sshd (`ssh` or `sshd` unit, or `rc-service sshd reload`);
+   open sessions survive a reload.
+4. Open a brand-new SSH connection from the workstation with the same target, key/agent
+   and host-key checks, and run `id -u`.
+5. Re-run the rule, write the marker, and read the live file back: if the watchdog got
+   there first, the change counts as rolled back. EGIDA does not confirm with less than
+   15 s left; it undoes instead of racing the timer.
+
+Any failure after step 3 is undone over the open connection and the watchdog is stood
+down; if the undo fails, the marker is not written and the watchdog restores the file on
+its own (`undo-failed`, exit code 3). The plan also refuses changes that would lock out
+the login EGIDA is using (`PermitRootLogin no` while logged in as root,
+`PasswordAuthentication no` with password authentication).
+
+`egida apply undo` guards SSH changes the same way: the live file is copied to
+`NN-undo-…` as the watchdog's restore copy, and if the new connection fails after the
+undo, the change is put back and stays `applied`.
 

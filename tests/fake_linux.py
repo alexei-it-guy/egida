@@ -11,7 +11,32 @@ from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult, Executor
 from egida.privileges.sudo import NONINTERACTIVE_PREFIX, PASSWORD_PREFIX
 from tests.fakes import DEBIAN_OS_RELEASE
 
-TOOLS = "/usr/bin:\ncat\ngetent\nid\nstat\nsudo\nsysctl\ntest\nuname\n"
+TOOLS = "/usr/bin:\ncat\ngetent\nid\nstat\nsudo\nsysctl\nsystemctl\ntest\nuname\n/usr/sbin:\nsshd\n"
+SSHD_CONFIG = "/etc/ssh/sshd_config"
+SSHD_DEFAULTS = {
+    "permitrootlogin": "prohibit-password",
+    "passwordauthentication": "yes",
+    "permitemptypasswords": "no",
+    "maxauthtries": "6",
+    "x11forwarding": "no",
+    "ciphers": "chacha20-poly1305@openssh.com,aes128-ctr,aes256-gcm@openssh.com",
+    "macs": "hmac-sha2-256-etm@openssh.com,hmac-sha1",
+    "kexalgorithms": "curve25519-sha256,diffie-hellman-group14-sha256",
+}
+
+
+def effective_sshd(content: str) -> dict[str, str]:
+    """What ``sshd -T`` prints: the first value of each option, before any Match block."""
+    values: dict[str, str] = {}
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, _, value = line.partition(" ")
+        if key.lower() == "match":
+            break
+        values.setdefault(key.lower(), value.strip())
+    return {**SSHD_DEFAULTS, **values}
 
 
 @dataclass
@@ -46,6 +71,8 @@ class FakeLinux(Executor):
         sudo_password: str | None = None,
         failing: tuple[str, ...] = (),
         frozen_sysctl: tuple[str, ...] = (),
+        init: str = "systemd",
+        ssh_unit: str = "ssh",
     ) -> None:
         self.files = dict(files or {})
         self.sysctl = dict(sysctl or {})
@@ -58,6 +85,26 @@ class FakeLinux(Executor):
         self.frozen_sysctl = frozen_sysctl
         self.commands: list[str] = []
         self.stdins: dict[str, str] = {}
+        self.init = init
+        self.ssh_unit = ssh_unit
+        self.reloads = 0
+        #: Simulate a watchdog whose timer expires just before EGIDA confirms.
+        self.fire_before_confirm = False
+        #: Watchdog scripts started and not yet fired.
+        self.watchdogs: list[str] = []
+
+    def fire_watchdogs(self) -> None:
+        """Let every armed watchdog's timer expire, as the server would."""
+        while self.watchdogs:
+            script = self.files[self.watchdogs.pop(0)].content.splitlines()
+            marker = next(line for line in script if line.startswith("[ -e "))
+            if shlex.split(marker)[2] in self.files:
+                continue
+            for command in script[-1].split(" && "):
+                self._program(shlex.split(command), None)
+
+    def sshd_t(self) -> dict[str, str]:
+        return effective_sshd(self.files[SSHD_CONFIG].content)
 
     async def run(
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
@@ -101,6 +148,48 @@ class FakeLinux(Executor):
             case ["ls", "-1", "--", *_]:
                 return ExecutionResult(command="", stdout=TOOLS, return_code=2)
             case ["test", "-d", "/run/systemd/system"]:
+                return _ok() if self.init == "systemd" else _error("", 1)
+            case ["test", "-d", "/run/openrc"]:
+                return _ok() if self.init == "openrc" else _error("", 1)
+            case ["sshd", "-T"]:
+                if SSHD_CONFIG not in self.files:
+                    return _error("sshd: no config", 255)
+                return _ok("".join(f"{key} {value}\n" for key, value in self.sshd_t().items()))
+            case ["sshd", "-t", "-f", path]:
+                if path not in self.files:
+                    return _error(f"{path}: No such file or directory", 255)
+                if "Invalid" in self.files[path].content:
+                    return _error(f"{path}: Bad configuration option: Invalid", 255)
+                return _ok()
+            case ["systemctl", "is-active", unit]:
+                if self.init == "systemd" and unit == self.ssh_unit:
+                    return _ok("active\n")
+                return ExecutionResult(command="", stdout="inactive\n", return_code=3)
+            case ["rc-service", "sshd", "status"]:
+                return _ok(" * status: started\n") if self.init == "openrc" else _error("", 1)
+            case ["systemctl", "reload", unit] if unit == self.ssh_unit:
+                self.reloads += 1
+                return _ok()
+            case ["rc-service", "sshd", "reload"] if self.init == "openrc":
+                self.reloads += 1
+                return _ok()
+            case ["systemd-run", "--unit", _unit, "--collect", "--", "/bin/sh", script]:
+                if self.init != "systemd" or script not in self.files:
+                    return _error("systemd-run: failed")
+                self.watchdogs.append(script)
+                return _ok()
+            case [
+                "start-stop-daemon",
+                "--start",
+                "--background",
+                "--exec",
+                "/bin/sh",
+                "--",
+                script,
+            ]:
+                if self.init != "openrc" or script not in self.files:
+                    return _error("start-stop-daemon: failed")
+                self.watchdogs.append(script)
                 return _ok()
             case ["cat", "--", "/etc/os-release"]:
                 return _ok(DEBIAN_OS_RELEASE)
@@ -140,6 +229,8 @@ class FakeLinux(Executor):
                 self.files[target] = File(self.files[source].content, self.files[source].mode)
                 return _ok()
             case ["tee", "--", path]:
+                if path.endswith("confirmed") and self.fire_before_confirm:
+                    self.fire_watchdogs()
                 mode = self.files[path].mode if path in self.files else "644"
                 self.files[path] = File(stdin or "", mode)
                 return _ok(stdin or "")

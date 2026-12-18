@@ -12,11 +12,23 @@ from egida.platform.discovery import discover
 from egida.privileges.manager import AuthorizationMethod, PrivilegeManager
 from egida.remediation.engine import Recorder, apply_plan, new_run_id, plan_fixes, undo_run
 from egida.remediation.handlers import FixContext
+from egida.remediation.lockout import DEFAULT_WATCHDOG_SECONDS, Reconnect
 from egida.remediation.models import ApplyRun, PlannedChange
 
 
 class ApplyError(EgidaError):
     """Apply mode cannot run on this host (no privilege, allowlist only...)."""
+
+
+@dataclass(frozen=True)
+class Login:
+    """How the workstation reaches the host, for the anti-lockout flow."""
+
+    reconnect: Reconnect | None = None
+    user: str | None = None
+    #: "key", "agent" or "password".
+    auth: str | None = None
+    watchdog_seconds: int = DEFAULT_WATCHDOG_SECONDS
 
 
 @dataclass
@@ -29,7 +41,11 @@ class ApplySession:
 
 
 async def _authorized(
-    executor: Executor, host: str, prompt: bool, password_reader: Callable[[str], str] | None
+    executor: Executor,
+    host: str,
+    prompt: bool,
+    password_reader: Callable[[str], str] | None,
+    login: Login,
 ) -> tuple[FixContext, PrivilegeManager, PrivilegeLevel]:
     environment = EnvironmentExecutor(executor)
     facts = await discover(environment)
@@ -49,7 +65,15 @@ async def _authorized(
         raise ApplyError("the sudoers audit allowlist cannot write; apply mode needs full sudo")
     privileged = manager.privileged_executor(environment)
     level = PrivilegeLevel.ROOT if manager.is_root else PrivilegeLevel.SUDO
-    context = FixContext(executor=privileged, facts=facts, run_id=new_run_id())
+    context = FixContext(
+        executor=privileged,
+        facts=facts,
+        run_id=new_run_id(),
+        reconnect=login.reconnect,
+        login_user=login.user,
+        login_auth=login.auth,
+        watchdog_seconds=login.watchdog_seconds,
+    )
     return context, manager, level
 
 
@@ -63,12 +87,15 @@ async def remediate(
     confirm: Callable[[list[PlannedChange]], bool] | None = None,
     recorder: Recorder | None = None,
     password_reader: Callable[[str], str] | None = None,
+    login: Login | None = None,
 ) -> ApplySession:
     """Audit ``rules``, plan fixes for the failing ones and apply them if asked.
 
     ``confirm`` sees the plan before anything is written; returning False applies nothing.
     """
-    ctx, manager, level = await _authorized(executor, host, prompt, password_reader)
+    ctx, manager, level = await _authorized(
+        executor, host, prompt, password_reader, login or Login()
+    )
     try:
         results = await gather_limited(
             evaluate(rule, ctx.executor, level, ctx.facts) for rule in rules
@@ -90,10 +117,14 @@ async def undo(
     *,
     prompt: bool = False,
     password_reader: Callable[[str], str] | None = None,
+    login: Login | None = None,
 ) -> ApplyRun:
+    login = login or Login()
     if executor.host_key_fingerprint != run.host_key_fingerprint:
         raise ApplyError("this manifest belongs to a host with a different host key")
-    ctx, manager, _level = await _authorized(executor, run.host, prompt, password_reader)
+    if login.reconnect is None and any(change.affects_ssh for change in run.applied):
+        raise ApplyError("undoing SSH changes needs the new-connection test")
+    ctx, manager, _level = await _authorized(executor, run.host, prompt, password_reader, login)
     ctx.run_id = run.run_id
     try:
         undone = await undo_run(run, ctx)
