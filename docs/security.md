@@ -20,11 +20,33 @@ NOT_CHECKED. Evidence-only rules are MANUAL.
 
 ## SSH
 
-AsyncSSH with `~/.ssh/known_hosts` by default. The file is validated line by line (AsyncSSH
-silently skips bad lines), unknown hosts and changed keys are rejected, and the verified
-SHA256 fingerprint is recorded in the report. Agent forwarding is never requested,
-`--no-agent` disables agent keys, and `~/.ssh/config` is not read implicitly. A ProxyJump
-host is verified against the same known_hosts file.
+AsyncSSH uses EGIDA's persistent, per-user `known_hosts` store by default. It is stored in
+the platform's application-data directory (Windows: `%LOCALAPPDATA%\EGIDA`; macOS:
+`~/Library/Application Support/EGIDA`; Linux: `$XDG_DATA_HOME/egida`, falling back to
+`~/.local/share/egida`). `--known-hosts` can select another file to isolate trust scopes.
+The file is validated line by line (AsyncSSH silently skips bad lines), unknown hosts and
+changed keys are rejected, and the verified SHA256 fingerprint is recorded in the report.
+Agent forwarding is never requested, `--no-agent` disables agent keys, and `~/.ssh/config`
+is not read implicitly. A ProxyJump host is verified against the same store.
+
+Before a TUI SSH audit, EGIDA probes the target (and ProxyJump, when configured) without
+offering credentials. For a genuinely unknown key, the TUI displays its SHA256 fingerprint
+and requires explicit acceptance before saving it. Verify the fingerprint through a trusted
+channel before accepting. A changed or revoked key is rejected and never replaced
+automatically; the user must select a separate trust file or explicitly update the stored
+entry after independent verification. Cancelling leaves the trust store unchanged and
+sends no credentials.
+
+The TUI accepts a masked SSH password when password authentication is selected. It is
+passed straight to AsyncSSH, cleared from the form once connected, and never stored, put
+in a command line, report, console or the recent-servers file. A target password is never
+reused for a ProxyJump host. The connection flow handles every exception itself, because
+Textual's crash screen prints local variables. The TUI never asks for a sudo password:
+privileged rules run only with NOPASSWD sudo or the restricted allowlist.
+
+The TUI console shows each command line and its exit status, never command output (which
+may hold unsanitized evidence) or stdin. Server-provided text is rendered as plain text,
+never as markup.
 
 ## Privileges
 

@@ -1,6 +1,6 @@
 # Architecture
 
-One engine holds all the logic; the CLI (and later the TUI) are thin layers on top, and
+One engine holds all the logic; the CLI and TUI are thin layers on top, and
 nothing is installed on the audited server. The design document in the Linux Hardening
 project describes the target system; this file describes what the code does today.
 
@@ -9,10 +9,12 @@ project describes the target system; this file describes what the code does toda
 | Layer | Modules | Role |
 | --- | --- | --- |
 | CLI | `cli/app.py` | Parses options, runs the async flow with `asyncio.run`, writes reports |
+| TUI | `tui/app.py`, `connect.py`, `audit.py`, `dialogs.py`, `session.py`, `theme.py` | Textual screens over the same orchestrator, in process |
 | Orchestration | `core/orchestrator.py` | Connect, discover, schedule rules, assemble the report |
 | Scheduling | `core/scheduler.py` | Unprivileged rules first, then authorized privileged rules |
 | Engine | `core/engine.py` | Picks the check variant, walks its fallback chain, judges the output |
-| Rules | `rules/whitelist.py`, `parsers.py`, `expect.py`, `loader.py`, `profiles.py` | Catalogue schema v2 |
+| Rules | `rules/whitelist.py`, `parsers.py`, `expect.py`, `loader.py`, `profiles.py`, `catalogue.py` | Catalogue schema v2; locating the data and selecting a profile |
+| Scoring | `core/scoring.py` | 0-100 score from PASS/FAIL weighted by severity |
 | Execution | `execution/local.py`, `ssh.py`, `base.py` | Async executors |
 | Privileges | `privileges/manager.py`, `sudo.py`, `sudoers.py` | Authorization and sudo wrapping |
 | Discovery | `platform/discovery.py` | Facts about the target before any rule runs |
@@ -21,11 +23,12 @@ project describes the target system; this file describes what the code does toda
 ## Execution
 
 `Executor.run(command, timeout, stdin)` is a coroutine. `LocalExecutor` uses asyncio
-subprocesses without a shell. `SSHExecutor.connect()` opens an AsyncSSH connection with the
-known_hosts file (validated line by line), no agent forwarding, keepalives, an optional
-`USER@HOST[:PORT]` ProxyJump tunnel and no implicit `~/.ssh/config`. Each command uses its
-own channel, so discovery and rules run concurrently through `gather_limited`, four at a
-time, below OpenSSH's default `MaxSessions` of 10. Results keep the rule order.
+subprocesses without a shell. `SSHExecutor.connect()` opens an AsyncSSH connection with
+EGIDA's persistent app-data `known_hosts` file by default (or a user-selected file),
+validated line by line, no agent forwarding, keepalives, an optional `USER@HOST[:PORT]`
+ProxyJump tunnel and no implicit `~/.ssh/config`. Each command uses its own channel, so
+discovery and rules run concurrently through `gather_limited`, four at a time, below
+OpenSSH's default `MaxSessions` of 10. Results keep the rule order.
 
 Every command runs as `env LC_ALL=C LANG=C PATH=<fixed> <command>`. Privileged commands
 become `env ... sudo -n -- <command>` (or `sudo -S -p ''` with the password on stdin), so a
@@ -33,6 +36,28 @@ sudoers allowlist can match the real command.
 
 `ExecutionResult` separates a missing program (exit 127), a transport failure, a timeout,
 a non-executable program (126) and a sudo refusal. None of them is ever FAIL.
+
+## TUI
+
+`egida tui` opens two screens on Textual's event loop; they call the orchestrator directly,
+not the CLI.
+
+- **Connection** (`tui/connect.py`): host, port, user, elevation mode, profile, jump host,
+  authentication (key file, agent or masked password) and a table of recent servers and
+  imported inventory targets. Connecting runs `enroll_unknown_host_keys` first, then opens
+  an `AuditSession` (`tui/session.py`). "Probar conexión" connects, discovers and closes.
+- **Audit** (`tui/audit.py`): a server bar with the steps Conexión → Exploración →
+  Auditoría → Fixes → Aplicar → Informe, the score, a category tree, the rule table
+  (status, severity, filter), a console with every command and its exit status, and the
+  rule detail. `run_audit(..., facts=...)` reuses the discovery shown in the bar, and the
+  open connection is reused for re-audits and profile changes.
+
+`ConsoleExecutor` wraps the connection and reports each command line and exit status to
+the console; output and stdin are never passed on. Rule selection and the fix plan are a
+preview: apply mode does not exist, so "Aplicar" and "Simular" stay disabled. Reports and
+the sudoers allowlist are written from dialogs, relative to the working directory. Recent
+servers (host, user, port, OS, last audit, score; no credentials or key paths) are kept in
+`recent-servers.json` next to EGIDA's `known_hosts`.
 
 ## Rules (schema v2)
 

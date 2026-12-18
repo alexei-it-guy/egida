@@ -11,9 +11,11 @@ The full plan lives in the design document of the Linux Hardening project.
 
 ## Phase 1 — foundations
 
-- All SSH authentication variants (password, encrypted keys, agent/Pageant, certificates,
-  keyboard-interactive), multi-hop ProxyJump, `~/.ssh/config` import, keyring.
-- First-use host keys: show the SHA256 fingerprint and let the user accept it.
+- SSH password authentication through the masked TUI field is implemented. Remaining:
+  encrypted keys, agent/Pageant, certificates, keyboard-interactive, multi-hop ProxyJump,
+  `~/.ssh/config` import and keyring.
+- First-use SSH host keys: explicit fingerprint acceptance and safe `known_hosts`
+  enrollment are implemented in the TUI.
 - `su` and `doas` elevation.
 - Role detection, unauthenticated port scan, scoring, richer inventories.
 
@@ -29,4 +31,8 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
 
 ## Phase 4 — TUI and release
 
-Textual interface, alexei-it theme, CI on Linux/macOS/Windows, packaging.
+- Textual interface with the alexei-it theme: connection screen (key, agent or password,
+  jump host, recent servers, inventory import) and audit screen (score, categories, rule
+  table, live console, rule detail, report export, sudoers allowlist, fix plan preview).
+- Remaining: batch inventory audits in the TUI, sudo password prompt, wiring the fix plan
+  to apply mode (phase 3), CI on Linux/macOS/Windows and packaging.

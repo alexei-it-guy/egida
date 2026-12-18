@@ -15,6 +15,7 @@ pip install -e ".[dev]"
 ```bash
 egida --help
 egida version
+egida tui
 egida system info
 egida audit local
 egida rules list
@@ -28,7 +29,13 @@ egida privileges sudoers --ssh auditor@web01 --output egida-audit.sudoers
 egida audit ssh auditor@web01 --privilege-mode restricted-administrator --authorize --non-interactive
 ```
 
-SSH host-key checking is mandatory: `~/.ssh/known_hosts` is used by default, unknown hosts and changed keys are rejected, and the verified fingerprint is recorded in the report. Before any rule runs, EGIDA discovers the remote distribution, kernel, UID, and installed tools; rules for other distributions, other init systems or missing tools are `NOT_APPLICABLE` or `ERROR`, never `FAIL`; evidence-only rules are `MANUAL`. Exit codes are designed for automation: 0 means no FAIL/ERROR, 1 means a failed control, and 2 means an operational error. See `docs/` for architecture, security, development, rules, and roadmap.
+SSH host-key checking is mandatory: EGIDA's persistent app-data `known_hosts` store is used by default (override with `--known-hosts`), unknown hosts require explicit fingerprint acceptance in the TUI, changed keys are rejected, and verified fingerprints are recorded in reports. Before any rule runs, EGIDA discovers the remote distribution, kernel, UID, and installed tools; rules for other distributions, other init systems or missing tools are `NOT_APPLICABLE` or `ERROR`, never `FAIL`; evidence-only rules are `MANUAL`. Exit codes are designed for automation: 0 means no FAIL/ERROR, 1 means a failed control, and 2 means an operational error. See `docs/` for architecture, security, development, rules, and roadmap.
+
+`egida tui` opens the terminal interface: a connection screen (key file, SSH agent or a
+masked password that is never stored; jump host; recent servers and inventory import)
+and an audit screen with the score, categories, rule results, a live console of the
+commands run, rule details, report export and the sudoers allowlist. Fixes can be selected
+and previewed, but nothing is applied until apply mode exists.
 
 ## Progressive privilege
 
