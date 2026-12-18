@@ -159,3 +159,25 @@ rules:
     profiles: [strict]
     fix: {type: sysctl, params: {key: net.ipv4.ip_forward, value: "0"}}
     conflicts_with_roles: [router, hypervisor, container-host, vpn-gateway]
+
+  - id: network.no-cleartext-services
+    title: No cleartext remote-access services are listening
+    description: >-
+      FTP, Telnet, rlogin and rexec send credentials unencrypted. Only listening TCP ports
+      are compared, so a renamed service on a standard port still counts.
+    category: network
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: ss -lntu
+      parse: lines
+      expect: {operator: none_regex, value: ['^tcp6?\s.*:(21|23|512|513)\s']}
+      fallback:
+        command: netstat -lntu
+        parse: lines
+        expect: {operator: none_regex, value: ['^tcp6?\s.*:(21|23|512|513)\s']}
+        note: evaluated from netstat
+    remediation: Replace FTP with SFTP and Telnet/rlogin/rexec with SSH; disable the old services.
+    references: [https://man7.org/linux/man-pages/man8/ss.8.html]
+    tags: [network, services]
+    profiles: [essential, recommended, strict]

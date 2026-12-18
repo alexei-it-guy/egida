@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from egida.core.models import AuditTarget, PrivilegeMode, ResultStatus, TargetKind
 from egida.core.orchestrator import run_audit
 from egida.execution.base import ExecutionResult
@@ -56,6 +58,13 @@ SYSCTL = {
     "net.ipv4.ip_forward": "0",
 }
 
+INACTIVE = ExecutionResult(command="", stdout="inactive\n", return_code=3)
+NO_UNIT = ExecutionResult(command="", stdout="inactive\n", return_code=4)
+NO_SERVICE = ExecutionResult(
+    command="", stderr=" * rc-service: service `x' does not exist\n", return_code=1
+)
+STARTED = ok(" * status: started\n")
+
 #: Password ageing defaults shipped by Debian 12 and RHEL 9.
 LOGIN_DEFS = (
     "# /etc/login.defs\nMAIL_DIR /var/mail\nPASS_MAX_DAYS\t99999\n"
@@ -75,6 +84,19 @@ COMMON = {
     "stat -L -c %a -- /tmp": ok("1777\n"),
     "find / -xdev -type f -perm -0002": ok(""),
     "cat -- /etc/login.defs": ok(LOGIN_DEFS),
+    # A Debian 12 server: timesyncd and a persistent journal, no syslog daemon.
+    "systemctl is-active chronyd": NO_UNIT,
+    "systemctl is-active chrony": NO_UNIT,
+    "systemctl is-active ntpsec": NO_UNIT,
+    "systemctl is-active ntpd": NO_UNIT,
+    "systemctl is-active systemd-timesyncd": ok("active\n"),
+    "systemctl is-active avahi-daemon": NO_UNIT,
+    "systemctl is-active cups": NO_UNIT,
+    "systemctl is-active rpcbind": NO_UNIT,
+    "systemctl is-active rsyslog": NO_UNIT,
+    "systemctl is-active syslog-ng": NO_UNIT,
+    "test -d /var/log/journal": ok(""),
+    "cat -- /etc/apt/apt.conf.d/20auto-upgrades": MISSING_FILE,
     "stat -c %a -- /etc/ssh/sshd_config": ok("644\n"),
     "stat -c %a -- /etc/ssh/ssh_host_ed25519_key": ok("600\n"),
     "sshd -T": ok(SSHD_T),
@@ -93,7 +115,7 @@ async def _audit(os_release: str, tools: str, extra: dict[str, object]) -> dict[
 
 async def test_debian_family() -> None:
     tools = (
-        "/usr/bin:\ncat\ndpkg-query\nfind\ngetent\nss\nstat\nsystemctl\nsysctl\n"
+        "/usr/bin:\ncat\ndpkg-query\nfind\ngetent\nss\nstat\nsystemctl\nsysctl\ntest\n"
         "/usr/sbin:\nsshd\nufw\n"
     )
     statuses = await _audit(
@@ -148,12 +170,19 @@ async def test_debian_family() -> None:
         "network.ip-forwarding-disabled": ResultStatus.PASS,
         "users.uid-zero-accounts": ResultStatus.PASS,
         "users.privileged-groups": ResultStatus.MANUAL,
+        "services.time-sync-active": ResultStatus.PASS,
+        "services.avahi-disabled": ResultStatus.PASS,
+        "services.cups-disabled": ResultStatus.PASS,
+        "services.rpcbind-disabled": ResultStatus.PASS,
+        "logging.persistent-system-log": ResultStatus.PASS,
+        "updates.automatic-security-updates": ResultStatus.FAIL,
+        "network.no-cleartext-services": ResultStatus.PASS,
     }
 
 
 async def test_rhel_family_uses_rpm_and_firewalld() -> None:
     tools = (
-        "/usr/bin:\ncat\nfind\nfirewall-cmd\ngetent\nrpm\nss\nstat\nsystemctl\n"
+        "/usr/bin:\ncat\nfind\nfirewall-cmd\ngetent\nrpm\nss\nstat\nsystemctl\ntest\n"
         "/usr/sbin:\nsshd\nsysctl\n"
     )
     statuses = await _audit(
@@ -165,6 +194,11 @@ async def test_rhel_family_uses_rpm_and_firewalld() -> None:
             "rpm -q -- openssh-server": ok("openssh-server-8.7p1\n"),
             "systemctl is-active auditd": ok("active\n"),
             "ss -lntu": ok(""),
+            "systemctl is-active chronyd": ok("active\n"),
+            "systemctl is-active rsyslog": ok("active\n"),
+            "systemctl is-active dnf-automatic-install.timer": INACTIVE,
+            "systemctl is-active dnf5-automatic.timer": NO_UNIT,
+            "systemctl is-active dnf-automatic.timer": NO_UNIT,
             # RHEL ships /etc/shadow and /etc/gshadow with mode 000.
             "stat -c %a -- /etc/shadow": ok("0\n"),
             "stat -c %a -- /etc/gshadow": ok("0\n"),
@@ -183,6 +217,9 @@ async def test_rhel_family_uses_rpm_and_firewalld() -> None:
     assert statuses["filesystem.shadow-permissions"] == ResultStatus.PASS
     assert statuses["filesystem.gshadow-permissions"] == ResultStatus.PASS
     assert statuses["users.password-max-days"] == ResultStatus.FAIL
+    assert statuses["services.time-sync-active"] == ResultStatus.PASS
+    assert statuses["logging.persistent-system-log"] == ResultStatus.PASS
+    assert statuses["updates.automatic-security-updates"] == ResultStatus.FAIL
     assert statuses["kernel.unprivileged-bpf-disabled"] == ResultStatus.NOT_APPLICABLE
     assert statuses["network.ip-forwarding-disabled"] == ResultStatus.FAIL
     assert statuses["ssh.weak-macs-disabled"] == ResultStatus.FAIL
@@ -190,7 +227,7 @@ async def test_rhel_family_uses_rpm_and_firewalld() -> None:
 
 async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
     tools = (
-        "/bin:\ncat\nfind\nnetstat\nstat\n/sbin:\napk\nrc-service\nsysctl\n"
+        "/bin:\ncat\nfind\nnetstat\nstat\ntest\n/sbin:\napk\nrc-service\nsysctl\n"
         "/usr/bin:\ngetent\n/usr/sbin:\nsshd\nnft\n"
     )
     statuses = await _audit(
@@ -212,6 +249,13 @@ async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
             "sshd -T": ExecutionResult(command="", stderr="sshd: no hostkeys\n", return_code=255),
             "cat -- /etc/ssh/sshd_config": ok("PermitRootLogin no\nAllowTcpForwarding no\n"),
             "stat -c %a -- /etc/ssh/sshd_config": ok("600\n"),
+            "rc-service chronyd status": STARTED,
+            "rc-service avahi-daemon status": NO_SERVICE,
+            "rc-service cupsd status": NO_SERVICE,
+            "rc-service rpcbind status": NO_SERVICE,
+            "rc-service rsyslog status": NO_SERVICE,
+            "rc-service syslog-ng status": NO_SERVICE,
+            "rc-service syslog status": STARTED,
             # Stock Alpine has no gshadow, sudo, /etc/crontab or login.defs.
             "stat -c %a -- /etc/gshadow": MISSING_FILE,
             "stat -c %a -- /etc/sudoers": MISSING_FILE,
@@ -247,10 +291,20 @@ async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
     ):
         assert statuses[rule] == ResultStatus.NOT_APPLICABLE, rule
     assert statuses["filesystem.world-writable-files"] == ResultStatus.PASS
+    for rule in (
+        "services.time-sync-active",
+        "services.avahi-disabled",
+        "services.cups-disabled",
+        "services.rpcbind-disabled",
+        "logging.persistent-system-log",
+        "network.no-cleartext-services",
+    ):
+        assert statuses[rule] == ResultStatus.PASS, rule
+    assert statuses["updates.automatic-security-updates"] == ResultStatus.NOT_APPLICABLE
 
 
 DEBIAN = 'ID=debian\nVERSION_ID="12"\n'
-DEBIAN_TOOLS = "/usr/bin:\ncat\nfind\ngetent\nstat\nsysctl\n/usr/sbin:\nsshd\n"
+DEBIAN_TOOLS = "/usr/bin:\ncat\nfind\ngetent\nss\nstat\nsystemctl\nsysctl\ntest\n/usr/sbin:\nsshd\n"
 
 
 async def test_group_readable_host_key_fails_outside_rhel() -> None:
@@ -351,3 +405,102 @@ async def test_unset_password_ageing_takes_the_login_defaults() -> None:
     statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {"cat -- /etc/login.defs": ok("UMASK 022\n")})
     assert statuses["users.password-max-days"] == ResultStatus.FAIL
     assert statuses["users.password-min-days"] == ResultStatus.FAIL
+
+
+async def test_no_time_daemon_fails_with_the_timesyncd_note() -> None:
+    responses = {**COMMON, "systemctl is-active systemd-timesyncd": INACTIVE}
+    host = FakeHost(responses, uid=0, os_release=DEBIAN, tools=DEBIAN_TOOLS)  # type: ignore[arg-type]
+    report = await run_audit(
+        TARGET, RULES, host, privilege_mode=PrivilegeMode.SUDO_ON_DEMAND, authorize=True
+    )
+    result = next(r for r in report.results if r.rule_id == "services.time-sync-active")
+    assert result.status == ResultStatus.FAIL
+    assert "timesyncd" in (result.limitation or "")
+
+
+async def test_chrony_counts_before_timesyncd() -> None:
+    statuses = await _audit(
+        DEBIAN,
+        DEBIAN_TOOLS,
+        {
+            "systemctl is-active chrony": ok("active\n"),
+            "systemctl is-active systemd-timesyncd": INACTIVE,
+        },
+    )
+    assert statuses["services.time-sync-active"] == ResultStatus.PASS
+
+
+async def test_unneeded_services_fail_when_running() -> None:
+    statuses = await _audit(
+        DEBIAN,
+        DEBIAN_TOOLS,
+        {
+            "systemctl is-active avahi-daemon": ok("active\n"),
+            "systemctl is-active cups": ok("active\n"),
+            "systemctl is-active rpcbind": ok("active\n"),
+        },
+    )
+    for rule in ("services.avahi-disabled", "services.cups-disabled", "services.rpcbind-disabled"):
+        assert statuses[rule] == ResultStatus.FAIL, rule
+
+
+async def test_volatile_journal_without_syslog_fails() -> None:
+    failed = ExecutionResult(command="", return_code=1)
+    statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {"test -d /var/log/journal": failed})
+    assert statuses["logging.persistent-system-log"] == ResultStatus.FAIL
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n',
+            ResultStatus.PASS,
+        ),
+        ('// APT::Periodic::Unattended-Upgrade "1";\n', ResultStatus.FAIL),
+        ('APT::Periodic::Unattended-Upgrade "0";\n', ResultStatus.FAIL),
+    ],
+)
+async def test_unattended_upgrades_must_be_enabled(content: str, expected: ResultStatus) -> None:
+    path = "cat -- /etc/apt/apt.conf.d/20auto-upgrades"
+    statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {path: ok(content)})
+    assert statuses["updates.automatic-security-updates"] == expected
+
+
+async def test_dnf5_automatic_timer_counts_on_fedora() -> None:
+    tools = (
+        "/usr/bin:\ncat\nfind\ngetent\nrpm\nss\nstat\nsystemctl\ntest\n/usr/sbin:\nsshd\nsysctl\n"
+    )
+    statuses = await _audit(
+        "ID=fedora\nVERSION_ID=41\n",
+        tools,
+        {
+            "systemctl is-active dnf-automatic-install.timer": NO_UNIT,
+            "systemctl is-active dnf5-automatic.timer": ok("active\n"),
+        },
+    )
+    assert statuses["updates.automatic-security-updates"] == ResultStatus.PASS
+
+
+@pytest.mark.parametrize(
+    "listening",
+    [
+        "tcp LISTEN 0 32 0.0.0.0:21 0.0.0.0:*\n",
+        "tcp LISTEN 0 128 [::]:23 [::]:*\n",
+        "tcp LISTEN 0 64 10.0.0.5:513 0.0.0.0:*\n",
+    ],
+)
+async def test_cleartext_listener_fails(listening: str) -> None:
+    ss = ok("tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n" + listening)
+    statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {"ss -lntu": ss})
+    assert statuses["network.no-cleartext-services"] == ResultStatus.FAIL
+
+
+async def test_similar_ports_and_udp_are_not_cleartext_listeners() -> None:
+    ss = ok(
+        "tcp LISTEN 0 128 0.0.0.0:2121 0.0.0.0:*\n"
+        "tcp LISTEN 0 128 0.0.0.0:8023 0.0.0.0:*\n"
+        "udp UNCONN 0 0 0.0.0.0:513 0.0.0.0:*\n"
+    )
+    statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {"ss -lntu": ss})
+    assert statuses["network.no-cleartext-services"] == ResultStatus.PASS

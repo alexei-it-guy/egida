@@ -1,0 +1,127 @@
+schema: 2
+rules:
+  - id: services.time-sync-active
+    title: A time synchronization daemon is running
+    description: >-
+      Accurate clocks keep logs comparable, TLS and Kerberos working and audit trails
+      credible. Any of chrony, ntpd/ntpsec or systemd-timesyncd counts.
+    category: services
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      - when: [debian, ubuntu, rhel, fedora]
+        command: systemctl is-active chronyd
+        init: systemd
+        parse: first_line
+        expect: {operator: equals, value: active}
+        fallback:
+          command: systemctl is-active chrony
+          parse: first_line
+          expect: {operator: equals, value: active}
+          fallback:
+            command: systemctl is-active ntpsec
+            parse: first_line
+            expect: {operator: equals, value: active}
+            fallback:
+              command: systemctl is-active ntpd
+              parse: first_line
+              expect: {operator: equals, value: active}
+              fallback:
+                command: systemctl is-active systemd-timesyncd
+                parse: first_line
+                ok_exit_codes: [0, 3, 4]
+                expect: {operator: equals, value: active}
+                note: No chrony or ntpd unit is active; evaluated from systemd-timesyncd.
+      - when: [alpine]
+        command: rc-service chronyd status
+        init: openrc
+        parse: raw
+        expect: {operator: contains, value: started}
+        fallback:
+          command: rc-service ntpd status
+          parse: raw
+          ok_exit_codes: [0, 1, 3]
+          expect: {operator: contains, value: started}
+          note: chronyd is not running; evaluated from the busybox ntpd service.
+    remediation: Install and enable chrony (or systemd-timesyncd) with reachable NTP servers.
+    references: [https://chrony-project.org/documentation.html]
+    tags: [services, time]
+    profiles: [recommended, strict]
+
+  - id: services.avahi-disabled
+    title: Avahi (mDNS) is not running
+    description: Zero-configuration discovery announces the host and its services on the LAN.
+    category: services
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      - when: [debian, ubuntu, rhel, fedora]
+        command: systemctl is-active avahi-daemon
+        init: systemd
+        parse: first_line
+        ok_exit_codes: [0, 3, 4]
+        expect: {operator: not_equals, value: active}
+      - when: [alpine]
+        command: rc-service avahi-daemon status
+        init: openrc
+        parse: raw
+        ok_exit_codes: [0, 1, 3]
+        expect: {operator: not_contains, value: started}
+    remediation: Stop and disable avahi-daemon (and its socket) unless the host needs mDNS.
+    references: [https://avahi.org/]
+    tags: [services, network]
+    profiles: [recommended, strict]
+    fix: {type: service_state, params: {unit: avahi-daemon, state: disabled}}
+
+  - id: services.cups-disabled
+    title: The CUPS print server is not running
+    description: A print server on a server host is unneeded attack surface.
+    category: services
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      - when: [debian, ubuntu, rhel, fedora]
+        command: systemctl is-active cups
+        init: systemd
+        parse: first_line
+        ok_exit_codes: [0, 3, 4]
+        expect: {operator: not_equals, value: active}
+      - when: [alpine]
+        command: rc-service cupsd status
+        init: openrc
+        parse: raw
+        ok_exit_codes: [0, 1, 3]
+        expect: {operator: not_contains, value: started}
+    remediation: Stop and disable CUPS unless the host serves printers.
+    references: [https://openprinting.github.io/cups/]
+    tags: [services]
+    profiles: [recommended, strict]
+    fix: {type: service_state, params: {unit: cups, state: disabled}}
+
+  - id: services.rpcbind-disabled
+    title: rpcbind is not running
+    description: >-
+      rpcbind exposes RPC services and has been abused for reflection attacks. NFS v3
+      servers and clients need it.
+    category: services
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      - when: [debian, ubuntu, rhel, fedora]
+        command: systemctl is-active rpcbind
+        init: systemd
+        parse: first_line
+        ok_exit_codes: [0, 3, 4]
+        expect: {operator: not_equals, value: active}
+      - when: [alpine]
+        command: rc-service rpcbind status
+        init: openrc
+        parse: raw
+        ok_exit_codes: [0, 1, 3]
+        expect: {operator: not_contains, value: started}
+    remediation: Stop and disable rpcbind (and rpcbind.socket) unless the host uses NFS v3.
+    references: [https://man7.org/linux/man-pages/man8/rpcbind.8.html]
+    tags: [services, network]
+    profiles: [strict]
+    conflicts_with_roles: [nfs-server, nfs-client]
+    fix: {type: service_state, params: {unit: rpcbind, state: disabled}}

@@ -26,8 +26,9 @@ logging and mounts; HTML/JSON reports with score and branding.
 
 - Done: SSH options and crypto, host-key and config permissions, kernel and network
   sysctl, account/sudoers/cron file permissions, sticky /tmp, world-writable files,
-  shadowed passwords and password ageing (40 rules).
-- Next: time sync, syslog, automatic updates and mount options.
+  shadowed passwords and password ageing, time sync, persistent logs, automatic
+  updates, unneeded services and cleartext listeners (47 rules).
+- Next: mount options (/tmp, /dev/shm), then lote 2.
 
 ## Phase 3 — apply mode
 
