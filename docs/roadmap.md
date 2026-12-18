@@ -25,9 +25,9 @@ The full plan lives in the design document of the Linux Hardening project.
 logging and mounts; HTML/JSON reports with score and branding.
 
 - Done: SSH options and crypto, host-key and config permissions, kernel and network
-  sysctl (29 rules).
-- Next: account and sudoers file permissions, password ageing, world-writable files
-  (strict, 120 s timeout), time sync, syslog and automatic updates.
+  sysctl, account/sudoers/cron file permissions, sticky /tmp, world-writable files,
+  shadowed passwords and password ageing (40 rules).
+- Next: time sync, syslog, automatic updates and mount options.
 
 ## Phase 3 — apply mode
 

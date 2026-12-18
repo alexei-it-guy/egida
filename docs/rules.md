@@ -61,6 +61,7 @@ check:
 | `if_missing` | `fallback` (default) or `not_applicable` |
 | `init` | `systemd` or `openrc`; another known init system gives NOT_APPLICABLE |
 | `collect` | Evidence only; the result is MANUAL |
+| `timeout` | Seconds the command may run; default 10, at most 300 |
 | `note` | Shown as the result's limitation when this check produced it |
 
 ## Operators
@@ -92,8 +93,12 @@ container hosts and VPN gateways need forwarding.
 ## Fix metadata
 
 `fix` names a typed handler and its parameters; phase 3 will implement them. Types in use:
-`file_permissions` (path, mode), `sysctl` (key, value, persisted in `/etc/sysctl.d`) and
-`sshd_option` (option, value, written to `sshd_config`, always with `affects_ssh`).
+`file_permissions` (path, mode), `sysctl` (key, value, persisted in `/etc/sysctl.d`),
+`sshd_option` (option, value, written to `sshd_config`, always with `affects_ssh`) and
+`login_defs` (key, value in `/etc/login.defs`).
+
+`filesystem.world-writable-files` scans the root filesystem with `find -xdev`; it needs
+sudo, is strict-only and has a 120 s timeout.
 
 SSH option rules read `sshd -T` (effective config) and fall back to `sshd_config` when it
 fails; an unset option is judged by its OpenSSH default (`missing: pass` or `fail`). Cipher,

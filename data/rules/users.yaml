@@ -32,3 +32,77 @@ rules:
     references: [https://man7.org/linux/man-pages/man5/group.5.html]
     tags: [users, privileges]
     profiles: [recommended, strict]
+
+  - id: users.shadowed-passwords
+    title: Every account keeps its password hash out of /etc/passwd
+    description: >-
+      /etc/passwd is world-readable; a hash in its password field can be cracked offline.
+      Only the field marker is compared, never shown.
+    category: users
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: getent passwd
+      parse: table
+      args:
+        separator: ":"
+        columns: [name, password, uid, gid, gecos, home, shell]
+      expect: {field: password, operator: all_in, value: [x, "*", "!"]}
+    remediation: Run pwconv to move the hashes to /etc/shadow.
+    references: [https://man7.org/linux/man-pages/man8/pwconv.8.html]
+    tags: [users, authentication]
+    profiles: [essential, recommended, strict]
+
+  - id: users.password-max-days
+    title: Passwords expire within 365 days
+    description: PASS_MAX_DAYS in /etc/login.defs applies to accounts created afterwards.
+    category: users
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    optional: true
+    check:
+      command: cat -- /etc/login.defs
+      parse: key_value
+      expect: {key: PASS_MAX_DAYS, operator: numeric_lte, value: 365}
+      not_applicable_exit_codes: [1]
+      note: Unset means 99999 (never). Existing accounts keep their own value (chage -l).
+    remediation: Set PASS_MAX_DAYS 365 in /etc/login.defs and review existing accounts with chage.
+    references: [https://man7.org/linux/man-pages/man5/login.defs.5.html]
+    tags: [users, passwords]
+    profiles: [recommended, strict]
+    fix: {type: login_defs, params: {key: PASS_MAX_DAYS, value: "365"}}
+
+  - id: users.password-min-days
+    title: Passwords cannot be changed again the same day
+    description: PASS_MIN_DAYS stops a user cycling through old passwords at once.
+    category: users
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    optional: true
+    check:
+      command: cat -- /etc/login.defs
+      parse: key_value
+      expect: {key: PASS_MIN_DAYS, operator: numeric_gte, value: 1}
+      not_applicable_exit_codes: [1]
+    remediation: Set PASS_MIN_DAYS 1 in /etc/login.defs.
+    references: [https://man7.org/linux/man-pages/man5/login.defs.5.html]
+    tags: [users, passwords]
+    profiles: [strict]
+    fix: {type: login_defs, params: {key: PASS_MIN_DAYS, value: "1"}}
+
+  - id: users.password-warn-age
+    title: Users are warned at least 7 days before their password expires
+    category: users
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    optional: true
+    check:
+      command: cat -- /etc/login.defs
+      parse: key_value
+      expect: {key: PASS_WARN_AGE, operator: numeric_gte, value: 7}
+      not_applicable_exit_codes: [1]
+    remediation: Set PASS_WARN_AGE 7 in /etc/login.defs.
+    references: [https://man7.org/linux/man-pages/man5/login.defs.5.html]
+    tags: [users, passwords]
+    profiles: [strict]
+    fix: {type: login_defs, params: {key: PASS_WARN_AGE, value: "7"}}

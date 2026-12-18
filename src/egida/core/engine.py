@@ -144,7 +144,7 @@ async def evaluate(
                 rule, privilege_level, f"required tool not available on target: {program}"
             )
 
-        result = await executor.run(canonical(check.command))
+        result = await executor.run(canonical(check.command), timeout=check.timeout)
         if result.timed_out:
             return _result(rule, ResultStatus.ERROR, privilege_level, error="timed out")
         if result.transport_error:

@@ -41,6 +41,8 @@ class FakeHost(Executor):
         sudo_password: str | None = None,
     ) -> None:
         self.commands: list[str] = []
+        #: Timeout each command was given, by command.
+        self.timeouts: dict[str, float] = {}
         self.stdins: list[str | None] = []
         self.sudo_password = sudo_password
         self.responses = {
@@ -64,6 +66,7 @@ class FakeHost(Executor):
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
         self.commands.append(command)
+        self.timeouts[command] = timeout
         self.stdins.append(stdin)
         bare = command.removeprefix(ENVIRONMENT_PREFIX + " ")
         if bare == PASSWORD_VALIDATE or bare.startswith(PASSWORD_PREFIX):

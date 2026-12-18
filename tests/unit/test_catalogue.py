@@ -56,11 +56,25 @@ SYSCTL = {
     "net.ipv4.ip_forward": "0",
 }
 
+#: Password ageing defaults shipped by Debian 12 and RHEL 9.
+LOGIN_DEFS = (
+    "# /etc/login.defs\nMAIL_DIR /var/mail\nPASS_MAX_DAYS\t99999\n"
+    "PASS_MIN_DAYS\t0\nPASS_WARN_AGE\t7\nUID_MIN 1000\n"
+)
+
 COMMON = {
     **{f"sysctl -n {key}": ok(f"{value}\n") for key, value in SYSCTL.items()},
     "getent passwd": ok("root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n"),
     "getent group": ok("wheel:x:10:alice\n"),
     "stat -c %a -- /etc/shadow": ok("640\n"),
+    "stat -c %a -- /etc/gshadow": ok("640\n"),
+    "stat -c %a -- /etc/passwd": ok("644\n"),
+    "stat -c %a -- /etc/group": ok("644\n"),
+    "stat -c %a -- /etc/sudoers": ok("440\n"),
+    "stat -c %a -- /etc/crontab": ok("644\n"),
+    "stat -L -c %a -- /tmp": ok("1777\n"),
+    "find / -xdev -type f -perm -0002": ok(""),
+    "cat -- /etc/login.defs": ok(LOGIN_DEFS),
     "stat -c %a -- /etc/ssh/sshd_config": ok("644\n"),
     "stat -c %a -- /etc/ssh/ssh_host_ed25519_key": ok("600\n"),
     "sshd -T": ok(SSHD_T),
@@ -79,7 +93,8 @@ async def _audit(os_release: str, tools: str, extra: dict[str, object]) -> dict[
 
 async def test_debian_family() -> None:
     tools = (
-        "/usr/bin:\ncat\ndpkg-query\ngetent\nss\nstat\nsystemctl\nsysctl\n/usr/sbin:\nsshd\nufw\n"
+        "/usr/bin:\ncat\ndpkg-query\nfind\ngetent\nss\nstat\nsystemctl\nsysctl\n"
+        "/usr/sbin:\nsshd\nufw\n"
     )
     statuses = await _audit(
         'ID=debian\nVERSION_ID="12"\n',
@@ -94,6 +109,17 @@ async def test_debian_family() -> None:
     )
     assert statuses == {
         "filesystem.shadow-permissions": ResultStatus.PASS,
+        "filesystem.gshadow-permissions": ResultStatus.PASS,
+        "filesystem.passwd-permissions": ResultStatus.PASS,
+        "filesystem.group-permissions": ResultStatus.PASS,
+        "filesystem.sudoers-permissions": ResultStatus.PASS,
+        "filesystem.crontab-permissions": ResultStatus.FAIL,
+        "filesystem.tmp-sticky": ResultStatus.PASS,
+        "filesystem.world-writable-files": ResultStatus.PASS,
+        "users.shadowed-passwords": ResultStatus.PASS,
+        "users.password-max-days": ResultStatus.FAIL,
+        "users.password-min-days": ResultStatus.FAIL,
+        "users.password-warn-age": ResultStatus.PASS,
         "kernel.aslr-enabled": ResultStatus.PASS,
         "logging.audit-package-installed": ResultStatus.PASS,
         "logging.auditd-active": ResultStatus.PASS,
@@ -127,7 +153,8 @@ async def test_debian_family() -> None:
 
 async def test_rhel_family_uses_rpm_and_firewalld() -> None:
     tools = (
-        "/usr/bin:\ncat\nfirewall-cmd\ngetent\nrpm\nss\nstat\nsystemctl\n/usr/sbin:\nsshd\nsysctl\n"
+        "/usr/bin:\ncat\nfind\nfirewall-cmd\ngetent\nrpm\nss\nstat\nsystemctl\n"
+        "/usr/sbin:\nsshd\nsysctl\n"
     )
     statuses = await _audit(
         ROCKY,
@@ -138,6 +165,9 @@ async def test_rhel_family_uses_rpm_and_firewalld() -> None:
             "rpm -q -- openssh-server": ok("openssh-server-8.7p1\n"),
             "systemctl is-active auditd": ok("active\n"),
             "ss -lntu": ok(""),
+            # RHEL ships /etc/shadow and /etc/gshadow with mode 000.
+            "stat -c %a -- /etc/shadow": ok("0\n"),
+            "stat -c %a -- /etc/gshadow": ok("0\n"),
             # RHEL keeps host keys at 0640 root:ssh_keys by design.
             "stat -c %a -- /etc/ssh/ssh_host_ed25519_key": ok("640\n"),
             # A kernel without the parameter: sysctl fails and /proc/sys has no file.
@@ -150,6 +180,9 @@ async def test_rhel_family_uses_rpm_and_firewalld() -> None:
     assert statuses["logging.audit-package-installed"] == ResultStatus.PASS
     assert statuses["ssh.openssh-server-package-installed"] == ResultStatus.PASS
     assert statuses["ssh.host-key-permissions"] == ResultStatus.PASS
+    assert statuses["filesystem.shadow-permissions"] == ResultStatus.PASS
+    assert statuses["filesystem.gshadow-permissions"] == ResultStatus.PASS
+    assert statuses["users.password-max-days"] == ResultStatus.FAIL
     assert statuses["kernel.unprivileged-bpf-disabled"] == ResultStatus.NOT_APPLICABLE
     assert statuses["network.ip-forwarding-disabled"] == ResultStatus.FAIL
     assert statuses["ssh.weak-macs-disabled"] == ResultStatus.FAIL
@@ -157,7 +190,7 @@ async def test_rhel_family_uses_rpm_and_firewalld() -> None:
 
 async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
     tools = (
-        "/bin:\ncat\nnetstat\nstat\n/sbin:\napk\nrc-service\nsysctl\n"
+        "/bin:\ncat\nfind\nnetstat\nstat\n/sbin:\napk\nrc-service\nsysctl\n"
         "/usr/bin:\ngetent\n/usr/sbin:\nsshd\nnft\n"
     )
     statuses = await _audit(
@@ -179,6 +212,11 @@ async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
             "sshd -T": ExecutionResult(command="", stderr="sshd: no hostkeys\n", return_code=255),
             "cat -- /etc/ssh/sshd_config": ok("PermitRootLogin no\nAllowTcpForwarding no\n"),
             "stat -c %a -- /etc/ssh/sshd_config": ok("600\n"),
+            # Stock Alpine has no gshadow, sudo, /etc/crontab or login.defs.
+            "stat -c %a -- /etc/gshadow": MISSING_FILE,
+            "stat -c %a -- /etc/sudoers": MISSING_FILE,
+            "stat -c %a -- /etc/crontab": MISSING_FILE,
+            "cat -- /etc/login.defs": MISSING_FILE,
             # Busybox sysctl lacks the key, /proc/sys has it.
             "sysctl -n fs.suid_dumpable": UNKNOWN_SYSCTL,
             "cat -- /proc/sys/fs/suid_dumpable": ok("0\n"),
@@ -199,10 +237,20 @@ async def test_alpine_uses_apk_openrc_and_busybox_netstat() -> None:
     assert statuses["ssh.weak-kex-disabled"] == ResultStatus.MANUAL
     assert statuses["ssh.config-permissions"] == ResultStatus.PASS
     assert statuses["kernel.suid-dumpable-disabled"] == ResultStatus.PASS
+    for rule in (
+        "filesystem.gshadow-permissions",
+        "filesystem.sudoers-permissions",
+        "filesystem.crontab-permissions",
+        "users.password-max-days",
+        "users.password-min-days",
+        "users.password-warn-age",
+    ):
+        assert statuses[rule] == ResultStatus.NOT_APPLICABLE, rule
+    assert statuses["filesystem.world-writable-files"] == ResultStatus.PASS
 
 
 DEBIAN = 'ID=debian\nVERSION_ID="12"\n'
-DEBIAN_TOOLS = "/usr/bin:\ncat\ngetent\nstat\nsysctl\n/usr/sbin:\nsshd\n"
+DEBIAN_TOOLS = "/usr/bin:\ncat\nfind\ngetent\nstat\nsysctl\n/usr/sbin:\nsshd\n"
 
 
 async def test_group_readable_host_key_fails_outside_rhel() -> None:
@@ -256,3 +304,50 @@ async def test_ip_forwarding_is_strict_only_and_flags_router_roles() -> None:
     rule = next(r for r in RULES if r.id == "network.ip-forwarding-disabled")
     assert "router" in rule.conflicts_with_roles
     assert {r.id for r in select_rules(ROOT, "standard", None)} == {r.id for r in RULES}
+
+
+async def test_world_writable_scan_gets_a_long_timeout_and_lists_files() -> None:
+    responses = dict(COMMON)
+    responses["find / -xdev -type f -perm -0002"] = ok("/opt/app/run.sh\n/srv/www/config.php\n")
+    host = FakeHost(responses, uid=0, os_release=DEBIAN, tools=DEBIAN_TOOLS)  # type: ignore[arg-type]
+    report = await run_audit(
+        TARGET, RULES, host, privilege_mode=PrivilegeMode.SUDO_ON_DEMAND, authorize=True
+    )
+    result = next(r for r in report.results if r.rule_id == "filesystem.world-writable-files")
+    assert result.status == ResultStatus.FAIL
+    (timeout,) = [t for c, t in host.timeouts.items() if c.endswith("-perm -0002")]
+    assert timeout == 120
+    assert max(t for c, t in host.timeouts.items() if "-perm" not in c) < 120
+
+
+async def test_world_writable_scan_is_not_run_without_authorization() -> None:
+    host = FakeHost(dict(COMMON), uid=1000, os_release=DEBIAN, tools=DEBIAN_TOOLS)  # type: ignore[arg-type]
+    report = await run_audit(TARGET, RULES, host, privilege_mode=PrivilegeMode.SUDO_ON_DEMAND)
+    result = next(r for r in report.results if r.rule_id == "filesystem.world-writable-files")
+    assert result.status == ResultStatus.NOT_CHECKED
+    assert not any("-perm" in command for command in host.commands)
+
+
+async def test_password_hash_in_passwd_fails_and_hardened_ageing_passes() -> None:
+    statuses = await _audit(
+        DEBIAN,
+        DEBIAN_TOOLS,
+        {
+            "getent passwd": ok(
+                "root:x:0:0:root:/root:/bin/sh\nold:$6$salt$hash:1001:1001::/:/bin/sh\n"
+            ),
+            "cat -- /etc/login.defs": ok("PASS_MAX_DAYS 90\nPASS_MIN_DAYS 1\nPASS_WARN_AGE 14\n"),
+            "stat -L -c %a -- /tmp": ok("777\n"),
+        },
+    )
+    assert statuses["users.shadowed-passwords"] == ResultStatus.FAIL
+    assert statuses["users.password-max-days"] == ResultStatus.PASS
+    assert statuses["users.password-min-days"] == ResultStatus.PASS
+    assert statuses["users.password-warn-age"] == ResultStatus.PASS
+    assert statuses["filesystem.tmp-sticky"] == ResultStatus.FAIL
+
+
+async def test_unset_password_ageing_takes_the_login_defaults() -> None:
+    statuses = await _audit(DEBIAN, DEBIAN_TOOLS, {"cat -- /etc/login.defs": ok("UMASK 022\n")})
+    assert statuses["users.password-max-days"] == ResultStatus.FAIL
+    assert statuses["users.password-min-days"] == ResultStatus.FAIL

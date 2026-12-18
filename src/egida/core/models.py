@@ -149,6 +149,8 @@ class Check(BaseModel):
     fallback: "Check | None" = None
     #: Shown with the result when this command produced it.
     note: str | None = None
+    #: Seconds the command may run; slow scans (``find`` over a filesystem) raise it.
+    timeout: float = Field(default=10.0, gt=0, le=300)
 
     @model_validator(mode="after")
     def needs_expectation(self) -> "Check":
