@@ -24,6 +24,7 @@ from textual.widgets import (
 from egida.core.exceptions import EgidaError
 from egida.core.models import AuditResult, AuditRule, ResultStatus
 from egida.execution.base import ExecutionResult
+from egida.remediation.artifacts import load_manifest
 from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.rules.catalogue import profile_names
 from egida.tui.dialogs import (
@@ -32,10 +33,17 @@ from egida.tui.dialogs import (
     ExportDialog,
     PlanDialog,
     ProfileDialog,
+    RunsDialog,
     SudoersDialog,
     plan_text,
 )
-from egida.tui.session import AUTH_LABEL, ApplyCredentials, AuditSession, recent_from_session
+from egida.tui.session import (
+    AUTH_LABEL,
+    ApplyCredentials,
+    AuditSession,
+    RecordedRun,
+    recent_from_session,
+)
 from egida.tui.theme import (
     BLUE,
     GOLD,
@@ -167,6 +175,7 @@ class AuditScreen(Screen[None]):
         Binding("f", "filter", "Filtrar"),
         Binding("a", "plan", "Plan de fixes"),
         Binding("d", "simulate", "Simular"),
+        Binding("u", "undo", "Deshacer"),
         Binding("e", "export", "Exportar informe"),
         Binding("s", "sudoers", "Allowlist sudoers"),
         Binding("r", "reaudit", "Re-auditar"),
@@ -667,8 +676,76 @@ class AuditScreen(Screen[None]):
             self._offer(rules, session.plan, credentials, simulate=False)
             return
         self._show_run(session.run)
+        directory = self.session.last_run_dir
+
+        def closed(undo_now: bool | None) -> None:
+            if undo_now and directory is not None:
+                manifest = directory / "manifest.json"
+                self._start_undo(RecordedRun(manifest, load_manifest(manifest)))
+            else:
+                self.action_reaudit()
+
+        self.app.push_screen(ApplyResultDialog(session.run, directory), closed)
+
+    # ------------------------------------------------------------------ undo
+    def action_undo(self) -> None:
+        if self.busy:
+            self.notify("Espera a que termine la operación en curso.", severity="warning")
+            return
+
+        def chosen(recorded: RecordedRun | None) -> None:
+            if recorded is not None:
+                self._start_undo(recorded)
+
         self.app.push_screen(
-            ApplyResultDialog(session.run, self.session.last_run_dir),
+            RunsDialog(self.session.recorded_runs(), self.session.settings.label), chosen
+        )
+
+    def _start_undo(self, recorded: RecordedRun) -> None:
+        """Ask for the secrets the undo needs, then undo the run's live changes."""
+        if not recorded.applied:
+            self.notify("Esa ejecución no tiene cambios aplicados.", severity="warning")
+            return
+        facts = self.session.facts
+        needs_sudo = not self.session.settings.local and not (facts and facts.uid == 0)
+        needs_ssh = self.session.undo_needs_ssh_password(recorded.run)
+
+        def got(credentials: ApplyCredentials | None) -> None:
+            if credentials is not None:
+                self.run_worker(self._undo(recorded, credentials), exclusive=True, group="apply")
+
+        if needs_sudo or needs_ssh:
+            dialog = ApplyAuthDialog(
+                self.session.settings.label, sudo=needs_sudo, ssh=needs_ssh, undo=True
+            )
+            self.app.push_screen(dialog, got)
+        else:
+            got(ApplyCredentials())
+
+    async def _undo(self, recorded: RecordedRun, credentials: ApplyCredentials) -> None:
+        # Before the undo, which updates the run in place: only these changes are acted on;
+        # the others were rolled back or failed when applied.
+        acted = {change.index for change in recorded.run.applied}
+        self._set_busy(True)
+        try:
+            self._info(f"Deshaciendo {recorded.applied} cambios de {recorded.run.run_id}…", GOLD)
+            undone = await self.session.undo(recorded, credentials)
+        except Exception as exc:  # noqa: BLE001 - report and keep the session usable
+            self._apply_failed("No se pudo deshacer", exc)
+            return
+        finally:
+            self._set_busy(False)
+        undone = undone.model_copy(
+            update={"changes": [c for c in undone.changes if c.index in acted]}
+        )
+        for change in undone.changes:
+            style = GREEN_T if change.status == ChangeStatus.ROLLED_BACK else ORANGE
+            detail = f" ({change.error})" if change.error else ""
+            self._info(f"deshacer {change.rule_id}: {change.status.value}{detail}", style)
+        if any(change.status == ChangeStatus.UNDO_FAILED for change in undone.changes):
+            self.notify("Un deshacer falló: revisa rollback.sh.", severity="error", timeout=30)
+        self.app.push_screen(
+            ApplyResultDialog(undone, recorded.manifest.parent, undo=True),
             lambda _closed: self.action_reaudit(),
         )
 

@@ -16,7 +16,7 @@ from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.reporting.html import write_html
 from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
-from egida.tui.session import ApplyCredentials
+from egida.tui.session import ApplyCredentials, RecordedRun
 from egida.tui.theme import GOLD, GREEN_T, ORANGE, RED, change_text
 
 REPORT_FORMATS = (("JSON", "json"), ("Markdown", "md"), ("HTML", "html"))
@@ -277,18 +277,21 @@ class SudoersDialog(_Dialog[Path | None]):
 
 
 class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
-    """Ask for the secrets one plan-and-apply flow needs; they are never stored."""
+    """Ask for the secrets one plan-and-apply or undo flow needs; they are never stored."""
 
-    def __init__(self, target_label: str, *, sudo: bool, ssh: bool) -> None:
-        super().__init__(f"Modo aplicar · {target_label}")
+    def __init__(self, target_label: str, *, sudo: bool, ssh: bool, undo: bool = False) -> None:
+        super().__init__(f"{'Deshacer' if undo else 'Modo aplicar'} · {target_label}")
         self.sudo = sudo
         self.ssh = ssh
+        self.undo = undo
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Static(
-                "Para calcular el plan EGIDA vuelve a comprobar las reglas con sudo completo; "
-                "nada cambia hasta que confirmes el plan.",
+                "EGIDA deshará los cambios con sudo completo, el más reciente primero."
+                if self.undo
+                else "Para calcular el plan EGIDA vuelve a comprobar las reglas con sudo "
+                "completo; nada cambia hasta que confirmes el plan.",
                 classes="hint",
             )
             if self.sudo:
@@ -299,7 +302,8 @@ class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
                 yield Input(password=True, id="ssh-password")
                 yield Static(
                     "Hay cambios que afectan al acceso SSH: tras cada uno EGIDA abre una "
-                    "conexión nueva con tus credenciales antes de confirmarlo.",
+                    "conexión nueva con tus credenciales antes de confirmarlo, también al "
+                    "deshacer.",
                     classes="hint",
                 )
             yield Static(
@@ -308,7 +312,11 @@ class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
             yield Static("", id="dialog-error", classes="error")
             with Horizontal(classes="dialog-buttons"):
                 yield Button("Cancelar", id="cancel", variant="default")
-                yield Button("Calcular plan", id="confirm", variant="primary")
+                yield Button(
+                    "Deshacer" if self.undo else "Calcular plan",
+                    id="confirm",
+                    variant="warning" if self.undo else "primary",
+                )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
@@ -423,32 +431,44 @@ class PlanDialog(_Dialog[bool]):
         self.dismiss(event.button.id == "apply-now")
 
 
-class ApplyResultDialog(_Dialog[None]):
-    """What an apply run did, where it was recorded and how to undo it."""
+class ApplyResultDialog(_Dialog[bool]):
+    """What an apply or undo run did and where it is recorded.
 
+    After an apply with live changes it offers "Deshacer ahora": the dialog returns True.
+    """
+
+    cancel_value = False
     DEFAULT_CSS = """
     #result-body { height: auto; max-height: 70vh; }
     """
 
-    def __init__(self, run: ApplyRun, directory: Path | None) -> None:
-        super().__init__("Resultado del modo aplicar")
+    def __init__(self, run: ApplyRun, directory: Path | None, *, undo: bool = False) -> None:
+        super().__init__("Resultado de deshacer" if undo else "Resultado del modo aplicar")
         self.run = run
         self.directory = directory
+        self.undo = undo
+
+    def _status(self, status: ChangeStatus) -> Text:
+        # After an undo, APPLIED means the undo did not stick: the change is still live.
+        if self.undo and status == ChangeStatus.APPLIED:
+            return Text("⚠ sigue aplicado", style=f"bold {ORANGE}")
+        return change_text(status)
 
     def compose(self) -> ComposeResult:
         changes = [c for c in self.run.changes if c.status != ChangeStatus.NOOP]
         text = Text()
         for change in changes:
             text.append(f"{change.index}. {change.rule_id}  ", style="bold")
-            text.append_text(change_text(change.status))
+            text.append_text(self._status(change.status))
             text.append("\n")
             if change.error:
                 text.append(f"   {change.error}\n", style="dim")
         if self.directory is not None:
             text.append("\nRegistro: ", style="dim")
             text.append(str(self.directory))
-            text.append("\nPara deshacer: ", style="dim")
-            text.append(f"egida apply undo USER@HOST {self.directory / 'manifest.json'}")
+        if not self.undo and self.run.applied:
+            text.append("\nPara deshacer más tarde: ", style="dim")
+            text.append("tecla u (Deshacer) en la pantalla de auditoría")
         if any(c.status == ChangeStatus.UNDO_FAILED for c in changes):
             text.append("\n\n‼ ", style=f"bold {RED}")
             text.append(
@@ -459,7 +479,94 @@ class ApplyResultDialog(_Dialog[None]):
             with VerticalScroll(id="result-body"):
                 yield Static(text)
             with Horizontal(classes="dialog-buttons"):
+                if not self.undo and self.run.applied:
+                    yield Button("Deshacer ahora", id="undo-now", variant="warning")
                 yield Button("Cerrar y re-auditar", id="cancel", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(None)
+        self.dismiss(event.button.id == "undo-now")
+
+
+class RunsDialog(_Dialog[RecordedRun | None]):
+    """The apply runs recorded for this host; pick one to undo its live changes."""
+
+    DEFAULT_CSS = """
+    #runs-dialog { width: 110; height: 80%; }
+    #runs { height: auto; max-height: 10; }
+    #run-detail { height: 1fr; margin-top: 1; }
+    """
+
+    def __init__(self, runs: list[RecordedRun], target_label: str) -> None:
+        super().__init__(f"Deshacer · {target_label}")
+        self.runs = runs
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog", id="runs-dialog"):
+            if not self.runs:
+                yield Static(
+                    "No hay ejecuciones del modo aplicar registradas en este equipo para este "
+                    "servidor.",
+                    classes="hint",
+                )
+            else:
+                yield Static(
+                    "Elige una ejecución: se deshacen los cambios que siguen aplicados, el más "
+                    "reciente primero, con las mismas comprobaciones que egida apply undo.",
+                    classes="hint",
+                )
+                yield DataTable(id="runs", cursor_type="row")
+                with VerticalScroll(id="run-detail"):
+                    yield Static(id="run-changes")
+            with Horizontal(classes="dialog-buttons"):
+                yield Button("Cerrar", id="cancel", variant="default")
+                if self.runs:
+                    yield Button("Deshacer", id="undo", variant="warning")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        if not self.runs:
+            return
+        table = self.query_one("#runs", DataTable)
+        table.add_columns("Fecha (UTC)", "Ejecución", "Aplicados", "Estado")
+        for index, recorded in enumerate(self.runs):
+            run = recorded.run
+            state = (
+                Text(f"{recorded.applied} por deshacer", style=GOLD)
+                if recorded.applied
+                else Text("nada que deshacer", style="dim")
+            )
+            table.add_row(
+                run.started_at.strftime("%Y-%m-%d %H:%M"),
+                Text(run.run_id),
+                str(sum(c.status != ChangeStatus.NOOP for c in run.changes)),
+                state,
+                key=str(index),
+            )
+        table.focus()
+        self._show(0)
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        self._show(int(str(event.row_key.value)))
+
+    def _selected(self) -> RecordedRun | None:
+        table = self.query_one("#runs", DataTable)
+        if table.row_count == 0:
+            return None
+        return self.runs[table.cursor_row]
+
+    def _show(self, index: int) -> None:
+        recorded = self.runs[index]
+        text = Text()
+        for change in recorded.run.changes:
+            if change.status == ChangeStatus.NOOP:
+                continue
+            text.append(f"{change.index}. {change.rule_id}  ", style="bold")
+            text.append_text(change_text(change.status))
+            text.append(f"  {change.target}\n", style="dim")
+        text.append("\n")
+        text.append(str(recorded.manifest.parent), style="dim")
+        self.query_one("#run-changes", Static).update(text)
+        self.query_one("#undo", Button).disabled = not recorded.applied
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(self._selected() if event.button.id == "undo" else None)

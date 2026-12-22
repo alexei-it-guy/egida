@@ -38,10 +38,10 @@ from egida.execution.ssh import (
     parse_proxy_jump,
 )
 from egida.platform.discovery import discover
-from egida.remediation.artifacts import RunRecorder, run_directory
+from egida.remediation.artifacts import RunRecorder, load_manifest, run_directory
 from egida.remediation.lockout import DEFAULT_WATCHDOG_SECONDS
 from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
-from egida.remediation.session import ApplySession, Login, remediate
+from egida.remediation.session import ApplySession, Login, remediate, undo
 from egida.rules.catalogue import select_rules
 
 AuthMethod = Literal["key", "agent", "password"]
@@ -59,6 +59,7 @@ DEFAULT_RUNS_DIR = DEFAULT_KNOWN_HOSTS.parent / "runs"
 __all__ = [
     "ApplyCredentials",
     "AuditSession",
+    "RecordedRun",
     "ConnectionSettings",
     "ConsoleExecutor",
     "RecentServer",
@@ -168,6 +169,18 @@ def parse_settings(
         authorize=authorize and privilege_mode != PrivilegeMode.STANDARD_USER,
         profile=profile,
     )
+
+
+@dataclass(frozen=True)
+class RecordedRun:
+    """An apply run recorded on this workstation, as the undo list shows it."""
+
+    manifest: Path
+    run: ApplyRun
+
+    @property
+    def applied(self) -> int:
+        return len(self.run.applied)
 
 
 @dataclass(frozen=True)
@@ -302,6 +315,40 @@ class AuditSession:
 
         return Login(reconnect=reconnect, user=settings.user, auth=settings.auth)
 
+    @property
+    def run_host(self) -> str:
+        """The host name apply runs are recorded under."""
+        return self.settings.label if self.settings.local else self.settings.host
+
+    def recorded_runs(self) -> list[RecordedRun]:
+        """Runs recorded for this host, newest first; unreadable manifests are skipped."""
+        folder = run_directory(self.runs_dir, self.run_host, "x").parent
+        runs: list[RecordedRun] = []
+        for manifest in folder.glob("*/manifest.json"):
+            try:
+                run = load_manifest(manifest)
+            except (OSError, ValueError):
+                continue
+            if run.host == self.run_host and not run.dry_run:
+                runs.append(RecordedRun(manifest, run))
+        return sorted(runs, key=lambda item: item.run.started_at, reverse=True)
+
+    def undo_needs_ssh_password(self, run: ApplyRun) -> bool:
+        return self.settings.auth == "password" and any(c.affects_ssh for c in run.applied)
+
+    async def undo(self, recorded: RecordedRun, credentials: ApplyCredentials) -> ApplyRun:
+        """Undo a recorded run, newest change first, and update its record."""
+        password = credentials.sudo_password
+        undone = await undo(
+            self._executor(),
+            recorded.run,
+            prompt=True,
+            password_reader=lambda _prompt: password or "",
+            login=self.login(credentials),
+        )
+        RunRecorder(recorded.manifest.parent).record(undone, {})
+        return undone
+
     async def plan(self, rules: list[AuditRule], credentials: ApplyCredentials) -> ApplySession:
         """Re-check ``rules`` with full sudo and plan their fixes; changes nothing."""
         return await self._remediate(rules, credentials, apply=False, approved=None)
@@ -330,7 +377,7 @@ class AuditSession:
         approved: list[PlannedChange] | None,
     ) -> ApplySession:
         recorders: list[RunRecorder] = []
-        host = self.settings.label if self.settings.local else self.settings.host
+        host = self.run_host
 
         def confirm(plan: list[PlannedChange]) -> bool:
             ready = any(change.status == ChangeStatus.READY for change in plan)

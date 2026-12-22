@@ -69,10 +69,16 @@ connection (`AuditSession.plan` and `AuditSession.apply`):
    apply button.
 3. "Aplicar" plans again and applies only if the new plan equals the approved one
    (`plan_signature`); otherwise nothing is applied and the new plan is shown for review.
-4. The run is recorded where the CLI records it (`runs/<host>/<run id>/`), the result and
-   the undo command are shown, and the rules are audited again.
+4. The run is recorded where the CLI records it (`runs/<host>/<run id>/`), the result is
+   shown with a "Deshacer ahora" button, and the rules are audited again.
 
-Undo stays in the CLI (`egida apply undo`). Reports and
+Undo (`u`, or "Deshacer ahora" after an apply) lists the runs recorded on this workstation
+for the host (`AuditSession.recorded_runs`), newest first, with the changes still live in
+each. It asks for the same secrets as the apply flow (the SSH password only when a live
+change affects SSH) and calls the same `undo` as `egida apply undo`: the host key must
+match the run's, every step must pass `check_undo_steps`, and SSH changes are undone
+through the anti-lockout flow. The run record is then rewritten, so an undone run offers
+nothing more to undo. Reports and
 the sudoers allowlist are written from dialogs, relative to the working directory. Recent
 servers (host, user, port, OS, last audit, score; no credentials or key paths) are kept in
 `recent-servers.json` next to EGIDA's `known_hosts`.
