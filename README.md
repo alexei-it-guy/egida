@@ -27,7 +27,16 @@ egida audit local --privilege-mode sudo-on-demand --authorize
 egida audit ssh auditor@web01 --privilege-mode sudo-on-demand --authorize --output text
 egida privileges sudoers --ssh auditor@web01 --output egida-audit.sudoers
 egida audit ssh auditor@web01 --privilege-mode restricted-administrator --authorize --non-interactive
+egida audit inventory hosts.yaml --output html --report reports/ --workers 8
 ```
+
+`egida audit inventory` audits every target of a YAML inventory (a list of `user`,
+`host`, optional `port` and `proxy_jump`, bare or under `targets:`) in parallel. With
+`--report DIR` each host gets a report in the `--output` format plus an `index.json`
+with its score, counts or connection error; the command ends with a table per host and
+the worst exit code of the batch, an unreachable host counting as 2. When sudo may prompt
+(`--authorize` without `--non-interactive`), hosts are audited one at a time and each asks
+for its own password.
 
 SSH host-key checking is mandatory: EGIDA's persistent app-data `known_hosts` store is used by default (override with `--known-hosts`), unknown hosts require explicit fingerprint acceptance in the TUI, changed keys are rejected, and verified fingerprints are recorded in reports. Before any rule runs, EGIDA discovers the remote distribution, kernel, UID, and installed tools; rules for other distributions, other init systems or missing tools are `NOT_APPLICABLE` or `ERROR`, never `FAIL`; evidence-only rules are `MANUAL`. Exit codes are designed for automation: 0 means no FAIL/ERROR, 1 means a failed control, and 2 means an operational error. See `docs/` for architecture, security, development, rules, and roadmap.
 

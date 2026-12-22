@@ -69,5 +69,8 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   `sysctl`, `login_defs`, `sshd_option` with anti-lockout, `service_state`).
 - Done: CI on Linux, macOS and Windows (Python 3.12 and 3.13): ruff, mypy, pytest, and a
   wheel build that is installed clean and loads the catalogue it carries.
-- Remaining: batch inventory audits and packaging (release builds, pipx, a standalone
+- Done: batch inventory audits in the CLI (`egida audit inventory`): a report per host
+  and an `index.json` in `--report DIR`, a summary table, the batch's worst exit code,
+  one host at a time when sudo may prompt.
+- Remaining: batch audits in the TUI, and packaging (release builds, pipx, a standalone
   binary).

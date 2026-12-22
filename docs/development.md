@@ -24,7 +24,8 @@ New whitelist templates need cases in `tests/security/test_whitelist.py` for wha
 reject.
 
 CLI exit codes: `0` no FAIL/ERROR, `1` a control failed, `2` an execution or configuration
-error prevented verification.
+error prevented verification. `audit inventory` returns the worst code of its hosts, and
+an unreachable host counts as `2`.
 
 ## System tests on lab hosts
 
