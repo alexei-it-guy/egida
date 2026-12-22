@@ -29,6 +29,7 @@ from egida.tui.session import (
     RecentStore,
     parse_settings,
 )
+from egida.tui.theme import counted
 from tests.fake_linux import FakeLinux
 from tests.fakes import FakeHost, ok
 
@@ -609,6 +610,39 @@ def test_undo_needs_the_ssh_password_only_for_live_ssh_changes(tmp_path: Path) -
     assert password.undo_needs_ssh_password(run(False, True))
     assert not password.undo_needs_ssh_password(run(False, False))
     assert not agent.undo_needs_ssh_password(run(True))
+
+
+def test_counts_agree_with_the_noun() -> None:
+    assert counted(1, "cambio", "cambios") == "1 cambio"
+    assert counted(0, "cambio", "cambios") == "0 cambios"
+    assert counted(3, "afecta", "afectan") == "3 afectan"
+
+
+async def test_plan_dialog_keeps_the_ssh_column_visible_and_agrees_in_number() -> None:
+    plan = [
+        PlannedChange(
+            index=1,
+            rule_id="ssh.max-auth-tries",
+            title="x",
+            fix_type="sshd_option",
+            target="/etc/ssh/sshd_config MaxAuthTries " + "x" * 80,
+            status=ChangeStatus.READY,
+            affects_ssh=True,
+        )
+    ]
+    app = EgidaApp(root=ROOT, recents=RecentStore(None))
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.push_screen(PlanDialog(plan, "admin@web01"))
+        await pilot.pause()
+        table = app.screen.query_one("#plan", DataTable)
+        labels = [column.label.plain for column in table.ordered_columns]
+        assert labels == ["#", "Regla", "Estado", "SSH", "Objetivo"]
+        before_target = table.ordered_columns[: labels.index("SSH") + 1]
+        shown = sum(column.get_render_width(table) for column in before_target)
+        assert shown <= table.size.width  # only the target, last, may be cut
+        summary = str(app.screen.query_one(Static).content)
+        assert "1 de 1 cambio listo" in summary and "1 afecta al acceso SSH" in summary
+        assert str(app.screen.query_one("#apply-now", Button).label) == "Aplicar 1 cambio"
 
 
 async def test_simulation_shows_the_plan_and_cannot_apply(linux: FakeLinux) -> None:
