@@ -627,6 +627,9 @@ class AuditScreen(Screen[None]):
     ) -> None:
         self._set_busy(True)
         try:
+            if not simulate:
+                # Before anything else: an apply that cannot record its run must not start.
+                self.session.check_record_dir()
             self._info("Calculando el plan: lectura con sudo, sin cambios en el servidor…")
             session = await self.session.plan(rules, credentials)
         except Exception as exc:  # noqa: BLE001 - report and keep the session usable

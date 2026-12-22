@@ -143,7 +143,9 @@ sudoers allowlist printed by `egida privileges sudoers`.
 5. After every change, `RunRecorder` rewrites the run directory (app data `runs/<host>/<run
    id>/`): `manifest.json` with the undo steps, `CHANGES.md` with diffs, `rollback.sh`
    (newest first, run on the server as root) and `backups/` with the original content of
-   rewritten files.
+   rewritten files. `check_record_dir` runs before planning an apply and before an undo, so
+   an unwritable record stops the flow before the server is touched; a later write failure
+   raises `RunRecordError` with what the server already holds.
 
 A step counts as a change only once it succeeds: every mutating operation is atomic, so a
 failed one needs no undo. `sysctl` sets the kernel value before writing its file, so a

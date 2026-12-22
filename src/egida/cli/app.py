@@ -16,7 +16,7 @@ from egida.cli.batch import (
     target_label,
 )
 from egida.cli.hostkeys import hostkeys_app
-from egida.core.exceptions import EgidaError, RuleValidationError
+from egida.core.exceptions import EgidaError, RuleValidationError, RunRecordError
 from egida.core.inventory import parse_inventory
 from egida.core.models import (
     AuditReport,
@@ -592,7 +592,7 @@ def apply_ssh(
     SSH changes go through the anti-lockout flow: sshd -t, a server-side rollback watchdog,
     a reload and a brand-new SSH connection before they are confirmed.
     """
-    from egida.remediation.artifacts import RunRecorder, run_directory
+    from egida.remediation.artifacts import RunRecorder, check_record_dir, run_directory
     from egida.remediation.models import ChangeStatus
     from egida.remediation.session import ApplyError, remediate
 
@@ -638,8 +638,11 @@ def apply_ssh(
             await executor.close()
 
     try:
+        if not dry_run:
+            # Before connecting: an apply that cannot record its run must not start.
+            check_record_dir(run_directory(runs_dir, audit_target.host, "x").parent)
         result = asyncio.run(session())
-    except ApplyError as exc:
+    except (ApplyError, RunRecordError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if result.run is None:
@@ -669,7 +672,7 @@ def apply_undo(
     rollback_seconds: RollbackOption = 120,
 ) -> None:
     """Undo the applied changes of an earlier run, newest first (SSH changes guarded)."""
-    from egida.remediation.artifacts import RunRecorder, load_manifest
+    from egida.remediation.artifacts import RunRecorder, check_record_dir, load_manifest
     from egida.remediation.models import ChangeStatus
     from egida.remediation.session import ApplyError, undo
 
@@ -700,11 +703,13 @@ def apply_undo(
             await executor.close()
 
     try:
+        # The record must be updatable, or it would no longer match the server.
+        check_record_dir(manifest.parent)
         undone = asyncio.run(session())
-    except (ApplyError, ValueError) as exc:
+        RunRecorder(manifest.parent).record(undone, {})
+    except (ApplyError, RunRecordError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
-    RunRecorder(manifest.parent).record(undone, {})
     failed = [change for change in undone.changes if change.status == ChangeStatus.UNDO_FAILED]
     for change in failed:
         typer.echo(f"undo failed: {change.rule_id}: {change.error}", err=True)

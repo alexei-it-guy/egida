@@ -112,3 +112,20 @@ def test_ssh_fix_runs_the_anti_lockout_flow(
     assert attempts == ["new connection"]
     assert host.sshd_t()["maxauthtries"] == "4"
     assert host.reloads == 1
+
+
+def test_an_unwritable_record_folder_stops_apply_before_connecting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def no_connection(*_args: object, **_kwargs: object) -> Executor:
+        raise AssertionError("apply must not connect when it cannot record the run")
+
+    monkeypatch.setattr(cli_module, "_open", no_connection)
+    taken = tmp_path / "runs-is-a-file"
+    taken.write_text("", encoding="utf-8")
+
+    result = _apply(taken, "--yes")
+
+    assert result.exit_code == 2  # type: ignore[attr-defined]
+    assert "cannot write the local run record" in result.output  # type: ignore[attr-defined]
+    assert "Nothing was changed on the server" in result.output  # type: ignore[attr-defined]

@@ -51,6 +51,15 @@ class _Calls:
         self.enroll: list[dict[str, Any]] = []
 
 
+@pytest.fixture(autouse=True)
+def _private_runs_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests that leave runs_dir out record under tmp_path, never in the user's real
+    %LOCALAPPDATA%/EGIDA/runs."""
+    runs = tmp_path / "default-runs"
+    monkeypatch.setitem(EgidaApp.__init__.__kwdefaults__, "runs_dir", runs)
+    monkeypatch.setattr(AuditSession.__init__, "__defaults__", (runs,))
+
+
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
     """Replace host-key enrollment and the SSH connection with a fake Debian host."""
@@ -648,6 +657,26 @@ async def test_plan_dialog_keeps_the_ssh_column_visible_and_agrees_in_number() -
         summary = str(app.screen.query_one(Static).content)
         assert "1 de 1 cambio listo" in summary and "1 afecta al acceso SSH" in summary
         assert str(app.screen.query_one("#apply-now", Button).label) == "Aplicar 1 cambio"
+
+
+async def test_apply_stops_before_planning_when_the_run_cannot_be_recorded(
+    linux: FakeLinux, tmp_path: Path
+) -> None:
+    taken = tmp_path / "runs-is-a-file"
+    taken.write_text("", encoding="utf-8")
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=taken)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
+        before = len(linux.commands)
+        await pilot.press("a")
+        await pilot.pause()
+        await _give_sudo(app, pilot)
+        assert isinstance(app.screen, AuditScreen)  # no plan was offered
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "cannot write the local run record" in console
+        assert "Nothing was changed on the server" in console
+    assert linux.commands[before:] == []  # not even the read-only plan ran
+    assert linux.sysctl["kernel.randomize_va_space"] == "0"
 
 
 async def test_simulation_shows_the_plan_and_cannot_apply(linux: FakeLinux) -> None:
