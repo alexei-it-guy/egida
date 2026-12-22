@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -7,6 +8,13 @@ import typer
 from rich import print
 
 from egida import __version__
+from egida.cli.batch import (
+    BatchSummary,
+    HostOutcome,
+    prepare_report_dir,
+    report_names,
+    target_label,
+)
 from egida.core.exceptions import EgidaError, RuleValidationError
 from egida.core.inventory import parse_inventory
 from egida.core.models import (
@@ -167,7 +175,10 @@ def audit_inventory(
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
     key: Path | None = None,
     output: str = "json",
-    report: Path | None = None,
+    report: Annotated[
+        Path | None,
+        typer.Option(help="Directory for one report per host (--output format) and index.json."),
+    ] = None,
     modules: str | None = None,
     privilege_mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
     authorize: bool = False,
@@ -176,7 +187,12 @@ def audit_inventory(
     non_interactive: NonInteractiveOption = False,
     workers: Annotated[int, typer.Option(min=1, max=32)] = 4,
 ) -> None:
-    """Audit multiple SSH targets listed in a YAML inventory."""
+    """Audit multiple SSH targets listed in a YAML inventory.
+
+    With --report DIR, each host gets a report in the --output format plus an
+    index.json summary. Exit code: 2 if a host was unreachable or a check ended
+    ERROR, 1 if a control failed, 0 otherwise.
+    """
     if not inventory.is_file():
         raise typer.BadParameter("inventory file was not found")
     targets = load_inventory(inventory)
@@ -184,10 +200,18 @@ def audit_inventory(
         raise typer.BadParameter("inventory contains no valid targets")
     if output not in OUTPUT_FORMATS:
         raise typer.BadParameter("output must be json, markdown, html, or text")
+    if report and output == "text":
+        raise typer.BadParameter("text output cannot be written to report files")
     root = _project_root()
     selected = _select_rules(root, profile, modules)
+    prompt = authorize and not non_interactive
+    if prompt and workers > 1:
+        # Each host asks for its own sudo password; one host at a time keeps the
+        # prompts apart and never sends one host's password to another.
+        typer.echo("sudo prompts enabled: auditing one host at a time", err=True)
+        workers = 1
 
-    async def audit_target(item: InventoryTarget) -> AuditReport:
+    async def audit_target(item: InventoryTarget) -> HostOutcome:
         target = AuditTarget(
             kind=TargetKind.SSH,
             host=item.host,
@@ -198,49 +222,77 @@ def audit_inventory(
             timeout=timeout,
             proxy_jump=item.proxy_jump,
         )
-        executor = await _open(target, allow_agent=not no_agent)
         try:
-            return await run_audit(
+            executor = await connect(target, allow_agent=not no_agent)
+        except EgidaError as exc:
+            return HostOutcome(item, error=str(exc) or "connection failed")
+        if executor.host_key_fingerprint:
+            typer.echo(
+                f"Verified host key for {target_label(item)}: {executor.host_key_fingerprint}",
+                err=True,
+            )
+        try:
+            audited = await run_audit(
                 target,
                 selected,
                 executor,
                 privilege_mode=privilege_mode,
                 authorize=authorize,
-                prompt=authorize and not non_interactive,
+                prompt=prompt,
             )
+        except EgidaError as exc:
+            return HostOutcome(item, error=str(exc) or "audit failed")
         finally:
             await executor.close()
+        return HostOutcome(item, report=audited)
 
-    async def audit_all() -> list[AuditReport | BaseException]:
+    async def audit_all() -> list[HostOutcome]:
         semaphore = asyncio.Semaphore(workers)
 
-        async def bounded(item: InventoryTarget) -> AuditReport:
+        async def bounded(item: InventoryTarget) -> HostOutcome:
             async with semaphore:
                 return await audit_target(item)
 
-        return await asyncio.gather(*(bounded(item) for item in targets), return_exceptions=True)
+        return await asyncio.gather(*(bounded(item) for item in targets))
 
-    reports: list[AuditReport] = []
-    errors: dict[str, str] = {}
-    for item, outcome in zip(targets, asyncio.run(audit_all()), strict=True):
-        if isinstance(outcome, AuditReport):
-            reports.append(outcome)
-        elif isinstance(outcome, EgidaError | typer.Exit):
-            errors[f"{item.user}@{item.host}"] = str(outcome) or "connection failed"
-        else:
-            raise outcome
-    if errors:
-        for target_name, message in sorted(errors.items()):
-            typer.echo(f"{target_name}: {message}", err=True)
+    summary = BatchSummary(asyncio.run(audit_all()), selected)
+    for outcome in summary.outcomes:
+        if outcome.report is None:
+            typer.echo(f"{outcome.label}: {outcome.error}", err=True)
     if report:
-        report_payload = "[" + ", ".join(item.model_dump_json() for item in reports) + "]"
-        report.write_text(report_payload, encoding="utf-8")
-        print(f"Report written to {report}")
+        try:
+            prepare_report_dir(report)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        names = report_names(targets, output)
+        for outcome, name in zip(summary.outcomes, names, strict=True):
+            if outcome.report is None:
+                continue
+            destination = report / name
+            if output == "json":
+                write_json(outcome.report, destination)
+            elif output == "markdown":
+                write_markdown(outcome.report, destination)
+            else:
+                write_html(outcome.report, destination, root / "templates" / "reports")
+            outcome.report_file = name
+        (report / "index.json").write_text(
+            json.dumps(summary.index(profile), indent=2) + "\n", encoding="utf-8"
+        )
+        typer.echo(f"Reports written to {report}")
+        typer.echo("\n".join(summary.table()))
     elif output == "json":
+        reports = [outcome.report for outcome in summary.outcomes if outcome.report]
         print("[" + ", ".join(item.model_dump_json(indent=2) for item in reports) + "]")
+        typer.echo("\n".join(summary.table()), err=True)
     else:
-        for audit_report in reports:
-            _print_summary(audit_report)
+        for outcome in summary.outcomes:
+            if outcome.report is not None:
+                _print_summary(outcome.report)
+                typer.echo("")
+        typer.echo("\n".join(summary.table()))
+    if summary.exit_code:
+        raise typer.Exit(code=summary.exit_code)
 
 
 def _ssh_target(

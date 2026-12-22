@@ -8,7 +8,7 @@ project describes the target system; this file describes what the code does toda
 
 | Layer | Modules | Role |
 | --- | --- | --- |
-| CLI | `cli/app.py` | Parses options, runs the async flow with `asyncio.run`, writes reports |
+| CLI | `cli/app.py`, `batch.py` | Parses options, runs the async flow with `asyncio.run`, writes reports; inventory batches |
 | TUI | `tui/app.py`, `connect.py`, `audit.py`, `dialogs.py`, `session.py`, `theme.py` | Textual screens over the same orchestrator, in process |
 | Orchestration | `core/orchestrator.py` | Connect, discover, schedule rules, assemble the report |
 | Scheduling | `core/scheduler.py` | Unprivileged rules first, then authorized privileged rules |
