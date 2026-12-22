@@ -27,6 +27,26 @@ CLI exit codes: `0` no FAIL/ERROR, `1` a control failed, `2` an execution or con
 error prevented verification. `audit inventory` returns the worst code of its hosts, and
 an unreachable host counts as `2`.
 
+## Releases
+
+The version lives only in `src/egida/__init__.py` (hatch reads it for the package). To
+release, bump it on a branch, merge it, then tag `main`:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` then:
+- builds the sdist and wheel, installs the wheel clean and checks that the tag matches
+  `egida version`;
+- builds a PyInstaller binary (`packaging/egida.spec`) on Linux (Ubuntu 22.04, for an
+  older glibc), macOS arm64 and Windows, and runs each one outside the checkout;
+- publishes everything with `SHA256SUMS` as a GitHub Release with generated notes.
+
+Pull requests that touch `packaging/`, `pyproject.toml` or the workflow run the same
+builds without publishing. To build the binary locally:
+`pip install -e ".[dev]" && pyinstaller packaging/egida.spec` (output in `dist/`).
+
 ## System tests on lab hosts
 
 `tests/system/` runs EGIDA against real servers and is skipped unless `EGIDA_LAB` names

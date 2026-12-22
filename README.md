@@ -4,6 +4,22 @@ EGIDA audits Linux servers (Debian/Ubuntu, RHEL family, Alpine) over SSH from Li
 
 ## Installation
 
+Each [GitHub release](https://github.com/alexei-it-guy/egida/releases) carries a wheel, an
+sdist, standalone binaries for Linux x86_64 (glibc 2.35 or newer), macOS arm64 and
+Windows x86_64, and `SHA256SUMS`. The wheel needs Python 3.12 or newer; pipx keeps it in
+its own environment:
+
+```bash
+pipx install ./egida-0.1.0-py3-none-any.whl
+pipx install git+https://github.com/alexei-it-guy/egida.git    # the latest main
+```
+
+A binary needs nothing else installed: check it against `SHA256SUMS`, make it executable
+(`chmod +x egida-0.1.0-linux-x86_64`) and run it. The binaries are not signed, so macOS
+Gatekeeper and Windows SmartScreen warn on first run.
+
+For development, from a checkout:
+
 ```bash
 python -m venv .venv
 . .venv/bin/activate
