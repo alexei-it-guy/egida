@@ -45,7 +45,14 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   undo only what changed).
 - Done: `mount_options` handler (remount `/tmp` or `/dev/shm` and edit its existing
   `/etc/fstab` entry; blocked when the path is not a separate mount or has no entry).
-- Next: the lab suite on a systemd host (Fedora/Debian) and a full VM.
+- Done: lab suite passing on Debian 13 in a KVM VM (systemd, root login): strict audit,
+  apply/undo of `sysctl`, `login_defs` and `sshd_option` (every reversible fix had to
+  apply), `systemd-run` watchdog, `ssh` unit reload, refused new connection, real
+  watchdog restore (2026-12-22).
+- Next: run `service_state` and `mount_options` on a real host (the Debian VM already
+  complied: no avahi or cups running, `/tmp` and `/dev/shm` already nosuid,nodev), the
+  suite on the RHEL family (Fedora, `sshd` unit, SELinux) and the TUI apply flow against
+  a lab host.
 
 ## Phase 4 — TUI and release
 
