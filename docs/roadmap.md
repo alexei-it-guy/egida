@@ -11,9 +11,11 @@ The full plan lives in the design document of the Linux Hardening project.
 
 ## Phase 1 — foundations
 
-- All SSH authentication variants (password, encrypted keys, agent/Pageant, certificates,
-  keyboard-interactive), multi-hop ProxyJump, `~/.ssh/config` import, keyring.
-- First-use host keys: show the SHA256 fingerprint and let the user accept it.
+- SSH password authentication through the masked TUI field is implemented. Remaining:
+  encrypted keys, agent/Pageant, certificates, keyboard-interactive, multi-hop ProxyJump,
+  `~/.ssh/config` import and keyring.
+- First-use SSH host keys: explicit fingerprint acceptance and safe `known_hosts`
+  enrollment are implemented in the TUI.
 - `su` and `doas` elevation.
 - Role detection, unauthenticated port scan, scoring, richer inventories.
 
@@ -22,11 +24,30 @@ The full plan lives in the design document of the Linux Hardening project.
 30–40 rules across SSH, accounts, sudo, sysctl, firewall, services, files, updates,
 logging and mounts; HTML/JSON reports with score and branding.
 
+- Done: SSH options and crypto, host-key and config permissions, kernel and network
+  sysctl, account/sudoers/cron file permissions, sticky /tmp, world-writable files,
+  shadowed passwords and password ageing, time sync, persistent logs, automatic
+  updates, unneeded services, cleartext listeners and /tmp and /dev/shm mount options
+  (51 rules).
+
 ## Phase 3 — apply mode
 
 Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback.sh`,
 `manifest.json`, history and undo, anti-lockout protection and the system tests on VMs.
 
+- Done: `egida apply ssh` / `egida apply undo`; write-operation list; handlers
+  `file_permissions`, `sysctl`, `login_defs`; verify-or-undo per change; run record.
+- Done: anti-lockout flow and the `sshd_option` handler (`sshd -t`, server-side
+  watchdog, reload, new-connection test, guarded undo).
+- Done: lab suite (`tests/system`) passing on Alpine 3.24 in an unprivileged LXC
+  container (OpenRC): strict audit, apply/undo, refused new connection, real watchdog.
+- Next: the same suite on a systemd host (Fedora/Debian) and a full VM, then
+  `service_state` and `mount_options`, TUI wiring.
+
 ## Phase 4 — TUI and release
 
-Textual interface, alexei-it theme, CI on Linux/macOS/Windows, packaging.
+- Textual interface with the alexei-it theme: connection screen (key, agent or password,
+  jump host, recent servers, inventory import) and audit screen (score, categories, rule
+  table, live console, rule detail, report export, sudoers allowlist, fix plan preview).
+- Remaining: batch inventory audits in the TUI, sudo password prompt, wiring the fix plan
+  to apply mode (phase 3), CI on Linux/macOS/Windows and packaging.

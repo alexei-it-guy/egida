@@ -18,3 +18,25 @@ reject.
 
 CLI exit codes: `0` no FAIL/ERROR, `1` a control failed, `2` an execution or configuration
 error prevented verification.
+
+## System tests on lab hosts
+
+`tests/system/` runs EGIDA against real servers and is skipped unless `EGIDA_LAB` names
+the targets. Settings come from the environment or the git-ignored `.env`
+(`.env.example` lists them): `NAME_IP`, optional `NAME_PORT` and `NAME_KEY`, and a login.
+`NAME_ADMIN_USER`/`NAME_ADMIN_PASSWORD` (an administrator with sudo) is preferred over
+`NAME_USER`/`NAME_PASSWORD`; the password also answers sudo. The host key must already be
+trusted in EGIDA's store (enroll it from the TUI): the tests never accept a key.
+
+```bash
+EGIDA_LAB=FEDORA,ALPINE pytest tests/system                      # read-only: strict audit
+EGIDA_LAB=FEDORA EGIDA_LAB_CHANGES=1 pytest tests/system -v      # also apply/undo
+```
+
+With `EGIDA_LAB_CHANGES=1` the tests apply reversible fixes and undo them, roll back an
+SSH change after a refused new connection, and let a 30 s watchdog restore `sshd_config`
+on its own. Each snapshots the files and kernel values it may touch and asserts the host
+ends as it began. Use disposable VMs with a snapshot anyway, and keep a console open.
+Runs leave their record in `/var/backups/egida/<run id>/` on the host; delete old ones by
+hand when no longer needed. In unprivileged containers kernel fixes end `failed` (the host
+owns `/proc/sys`); the suite accepts that, never `undo-failed` or `rolled-back`.

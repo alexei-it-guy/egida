@@ -20,6 +20,7 @@ rules:
           note: UFW not available; evaluated from the nftables ruleset
           fallback:
             command: iptables -S
+            if_missing: manual
             parse: lines
             expect: {operator: any_regex, value: ["^-P INPUT (DROP|REJECT)"]}
             note: evaluated from the iptables default INPUT policy
@@ -30,6 +31,7 @@ rules:
         expect: {operator: equals, value: running}
         fallback:
           command: nft list ruleset
+          if_missing: manual
           parse: raw
           expect: {operator: regex, value: "hook input"}
           note: firewalld not available; evaluated from the nftables ruleset
@@ -39,6 +41,7 @@ rules:
         expect: {operator: regex, value: "hook input"}
         fallback:
           command: iptables -S
+          if_missing: manual
           parse: lines
           expect: {operator: any_regex, value: ["^-P INPUT (DROP|REJECT)"]}
           note: evaluated from the iptables default INPUT policy
@@ -66,3 +69,118 @@ rules:
     references: [https://man7.org/linux/man-pages/man8/ss.8.html]
     tags: [network, exposure]
     profiles: [recommended, strict]
+
+  - id: network.icmp-redirects-ignored
+    title: ICMP redirects are not accepted
+    description: >-
+      Accepted ICMP redirects let a host on the local network reroute this server's traffic.
+    category: network
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n net.ipv4.conf.all.accept_redirects
+      parse: raw
+      expect: {operator: equals, value: "0"}
+      fallback:
+        command: cat -- /proc/sys/net/ipv4/conf/all/accept_redirects
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "0"}
+        note: read from /proc/sys/net/ipv4/conf/all/accept_redirects; a missing file means this kernel has no such parameter
+    remediation: Set net.ipv4.conf.all.accept_redirects = 0 and net.ipv4.conf.default.accept_redirects = 0.
+    references: [https://docs.kernel.org/networking/ip-sysctl.html]
+    tags: [network, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: net.ipv4.conf.all.accept_redirects, value: "0"}}
+
+  - id: network.source-routing-disabled
+    title: Source-routed packets are not accepted
+    description: >-
+      Source routing lets the sender choose the path of a packet and bypass network controls.
+    category: network
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n net.ipv4.conf.all.accept_source_route
+      parse: raw
+      expect: {operator: equals, value: "0"}
+      fallback:
+        command: cat -- /proc/sys/net/ipv4/conf/all/accept_source_route
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "0"}
+        note: read from /proc/sys/net/ipv4/conf/all/accept_source_route; a missing file means this kernel has no such parameter
+    remediation: Set net.ipv4.conf.all.accept_source_route = 0 and the same for default.
+    references: [https://docs.kernel.org/networking/ip-sysctl.html]
+    tags: [network, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: net.ipv4.conf.all.accept_source_route, value: "0"}}
+
+  - id: network.syn-cookies-enabled
+    title: TCP SYN cookies are enabled
+    description: >-
+      SYN cookies keep the server reachable during a SYN flood.
+    category: network
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n net.ipv4.tcp_syncookies
+      parse: raw
+      expect: {operator: equals, value: "1"}
+      fallback:
+        command: cat -- /proc/sys/net/ipv4/tcp_syncookies
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "1"}
+        note: read from /proc/sys/net/ipv4/tcp_syncookies; a missing file means this kernel has no such parameter
+    remediation: Set net.ipv4.tcp_syncookies = 1 in a sysctl.d drop-in.
+    references: [https://docs.kernel.org/networking/ip-sysctl.html]
+    tags: [network, sysctl]
+    profiles: [recommended, strict]
+    fix: {type: sysctl, params: {key: net.ipv4.tcp_syncookies, value: "1"}}
+
+  - id: network.ip-forwarding-disabled
+    title: IPv4 forwarding is disabled
+    description: >-
+      A server that is not a router should not forward packets between interfaces. Routers, hypervisors, container hosts and VPN gateways need forwarding, so this rule is strict only until role detection exists.
+    category: network
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: sysctl -n net.ipv4.ip_forward
+      parse: raw
+      expect: {operator: equals, value: "0"}
+      fallback:
+        command: cat -- /proc/sys/net/ipv4/ip_forward
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: equals, value: "0"}
+        note: read from /proc/sys/net/ipv4/ip_forward; a missing file means this kernel has no such parameter
+    remediation: Set net.ipv4.ip_forward = 0 unless the host routes traffic (router, hypervisor, Docker, WireGuard).
+    references: [https://docs.kernel.org/networking/ip-sysctl.html]
+    tags: [network, sysctl]
+    profiles: [strict]
+    fix: {type: sysctl, params: {key: net.ipv4.ip_forward, value: "0"}}
+    conflicts_with_roles: [router, hypervisor, container-host, vpn-gateway]
+
+  - id: network.no-cleartext-services
+    title: No cleartext remote-access services are listening
+    description: >-
+      FTP, Telnet, rlogin and rexec send credentials unencrypted. Only listening TCP ports
+      are compared, so a renamed service on a standard port still counts.
+    category: network
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: ss -lntu
+      parse: lines
+      expect: {operator: none_regex, value: ['^tcp6?\s.*:(21|23|512|513)\s']}
+      fallback:
+        command: netstat -lntu
+        parse: lines
+        expect: {operator: none_regex, value: ['^tcp6?\s.*:(21|23|512|513)\s']}
+        note: evaluated from netstat
+    remediation: Replace FTP with SFTP and Telnet/rlogin/rexec with SSH; disable the old services.
+    references: [https://man7.org/linux/man-pages/man8/ss.8.html]
+    tags: [network, services]
+    profiles: [essential, recommended, strict]

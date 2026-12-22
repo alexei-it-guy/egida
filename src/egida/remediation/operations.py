@@ -1,0 +1,147 @@
+"""Write operations of apply mode.
+
+Apply mode never runs rule text. Fix handlers build their steps from typed parameters and
+every write step must match one of the templates below, token by token, with each
+placeholder checked by its own validator. This list is separate from the read-only audit
+whitelist (:mod:`egida.rules.whitelist`), which never gains a writing program.
+
+Files are only rewritten through a staging copy next to the target (``cp -a`` keeps owner,
+mode and SELinux context, ``tee`` fills it from stdin, ``mv -f`` replaces the target in one
+rename), and only the files in :data:`MANAGED_FILES` can be rewritten at all. Server-side
+backups live in a per-run directory under :data:`BACKUP_ROOT`.
+"""
+
+import re
+import shlex
+from collections.abc import Callable
+
+from egida.rules.whitelist import SYSCTL_KEY, CommandSpec, safe_path, split
+
+BACKUP_ROOT = "/var/backups/egida"
+#: Sorted after distribution files (``99-sysctl.conf``) so its values win at boot.
+SYSCTL_FILE = "/etc/sysctl.d/99-zz-egida-hardening.conf"
+LOGIN_DEFS = "/etc/login.defs"
+SSHD_CONFIG = "/etc/ssh/sshd_config"
+MANAGED_FILES = frozenset({LOGIN_DEFS, SYSCTL_FILE, SSHD_CONFIG})
+STAGING_SUFFIX = ".egida-new"
+
+RUN_ID = r"[0-9]{8}T[0-9]{6}Z"
+_BACKUP_DIR = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}")
+_BACKUP_FILE = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-[A-Za-z0-9._-]+")
+#: Anti-lockout watchdog script and its confirmation marker, per change (and per undo).
+_WATCHDOG = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?watchdog\.sh")
+_MARKER = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?confirmed")
+_WATCHDOG_PID = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?watchdog\.pid")
+_WATCHDOG_UNIT = re.compile(rf"egida-watchdog-{RUN_ID}-[0-9]{{2}}(-undo)?")
+#: No setuid or setgid bits, ever: a mode can at most keep the sticky bit.
+_MODE = re.compile(r"[01]?[0-7]{3}")
+_SYSCTL_ASSIGNMENT = re.compile(rf"(?P<key>{SYSCTL_KEY})=-?[0-9]+")
+#: Switches the kernel never lets go back until reboot: they could not be undone.
+ONE_WAY_SYSCTL = frozenset(
+    {"kernel.modules_disabled", "kernel.kexec_load_disabled", "kernel.io_uring_disabled"}
+)
+
+
+def _backup_file(value: str) -> bool:
+    if _BACKUP_FILE.fullmatch(value) is None:
+        return False
+    reserved = (_WATCHDOG, _MARKER, _WATCHDOG_PID)
+    return not any(pattern.fullmatch(value) for pattern in reserved)
+
+
+def _managed(value: str) -> bool:
+    return value in MANAGED_FILES
+
+
+def _staging(value: str) -> bool:
+    return value.endswith(STAGING_SUFFIX) and value.removesuffix(STAGING_SUFFIX) in MANAGED_FILES
+
+
+def _chmod_target(value: str) -> bool:
+    return safe_path(value) and value != "/" and not value.endswith("/")
+
+
+def _sysctl_assignment(value: str) -> bool:
+    match = _SYSCTL_ASSIGNMENT.fullmatch(value)
+    if match is None:
+        return False
+    key = match.group("key")
+    return "*" not in key and key not in ONE_WAY_SYSCTL
+
+
+def _full(pattern: re.Pattern[str]) -> Callable[[str], bool]:
+    return lambda value: pattern.fullmatch(value) is not None
+
+
+PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
+    "backup_dir": _full(_BACKUP_DIR),
+    "backup_file": _backup_file,
+    "watchdog_file": _full(_WATCHDOG),
+    "marker_file": _full(_MARKER),
+    "watchdog_pid": _full(_WATCHDOG_PID),
+    "watchdog_unit": _full(_WATCHDOG_UNIT),
+    "ssh_unit": lambda value: value in {"ssh", "sshd"},
+    "sshd_staging": lambda value: value == SSHD_CONFIG + STAGING_SUFFIX,
+    "managed_file": _managed,
+    "staging_file": _staging,
+    "sysctl_file": lambda value: value == SYSCTL_FILE,
+    "mode": _full(_MODE),
+    "chmod_target": _chmod_target,
+    "sysctl_assignment": _sysctl_assignment,
+}
+
+OPERATIONS: tuple[CommandSpec, ...] = (
+    CommandSpec("mkdir -p -m 0700 -- {backup_dir}", "per-run backup directory"),
+    CommandSpec("cp -a -- {managed_file} {backup_file}", "back up a managed file"),
+    CommandSpec("cp -a -- {managed_file} {staging_file}", "stage a copy with its attributes"),
+    CommandSpec("cp -a -- {backup_file} {staging_file}", "stage a backup for restore"),
+    CommandSpec("tee -- {staging_file}", "write the staged content from stdin"),
+    CommandSpec("chmod {mode} -- {staging_file}", "mode of a new staged file"),
+    CommandSpec("mv -f -- {staging_file} {managed_file}", "replace a managed file atomically"),
+    CommandSpec("rm -f -- {staging_file}", "discard a staged file"),
+    CommandSpec("rm -f -- {sysctl_file}", "remove the EGIDA sysctl file it created"),
+    CommandSpec("chmod {mode} -- {chmod_target}", "change a file mode"),
+    CommandSpec("sysctl -w {sysctl_assignment}", "set one kernel parameter now"),
+    # Anti-lockout flow for sshd changes.
+    CommandSpec("sshd -t -f {sshd_staging}", "validate a staged sshd configuration"),
+    CommandSpec("tee -- {watchdog_file}", "write the rollback watchdog (fixed template)"),
+    CommandSpec("tee -- {marker_file}", "confirm a change so the watchdog stands down"),
+    CommandSpec(
+        "systemd-run --unit {watchdog_unit} --collect -- /bin/sh {watchdog_file}",
+        "start the watchdog outside the SSH session (systemd)",
+    ),
+    # Its own pidfile: without one, start-stop-daemon matches any running /bin/sh.
+    CommandSpec(
+        "start-stop-daemon --start --background --make-pidfile --pidfile {watchdog_pid} "
+        "--exec /bin/sh -- {watchdog_file}",
+        "start the watchdog outside the SSH session (OpenRC)",
+    ),
+    CommandSpec("systemctl reload {ssh_unit}", "reload sshd; open sessions stay"),
+    CommandSpec("rc-service sshd reload", "reload sshd on OpenRC"),
+)
+
+#: Operations a recorded undo may contain; anything that arms, confirms or writes content
+#: from stdin is reserved to a live, guarded apply.
+UNDO_PROGRAMS = frozenset({"cp", "mv", "rm", "chmod", "sysctl", "systemctl", "rc-service"})
+
+
+def match(command: str) -> CommandSpec | None:
+    try:
+        argv = split(command)
+    except ValueError:
+        return None
+    if not argv:
+        return None
+    return next((spec for spec in OPERATIONS if spec.matches(argv, PLACEHOLDERS)), None)
+
+
+def is_allowed(command: str) -> bool:
+    return match(command) is not None
+
+
+def operation(*argv: str) -> str:
+    """Build a write command from separate arguments and check it against the list."""
+    command = shlex.join(argv)
+    if not is_allowed(command):
+        raise ValueError(f"not an allowed apply operation: {command}")
+    return command

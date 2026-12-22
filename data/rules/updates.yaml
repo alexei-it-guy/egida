@@ -1,0 +1,41 @@
+schema: 2
+rules:
+  - id: updates.automatic-security-updates
+    title: Security updates are installed automatically
+    description: >-
+      Unattended upgrades close known vulnerabilities between maintenance windows.
+    category: updates
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora]
+    check:
+      - when: [debian, ubuntu]
+        command: cat -- /etc/apt/apt.conf.d/20auto-upgrades
+        parse: raw
+        ok_exit_codes: [0, 1]
+        expect: {operator: regex, value: '^\s*APT::Periodic::Unattended-Upgrade\s+"1"'}
+        note: Requires the unattended-upgrades package; a missing file means disabled.
+      - when: [rhel, fedora]
+        command: systemctl is-active dnf-automatic-install.timer
+        init: systemd
+        parse: first_line
+        expect: {operator: equals, value: active}
+        fallback:
+          command: systemctl is-active dnf5-automatic.timer
+          parse: first_line
+          expect: {operator: equals, value: active}
+          note: Check apply_updates in /etc/dnf/automatic.conf; the timer may only download.
+          fallback:
+            command: systemctl is-active dnf-automatic.timer
+            parse: first_line
+            ok_exit_codes: [0, 3, 4]
+            expect: {operator: equals, value: active}
+            note: Check apply_updates in /etc/dnf/automatic.conf; the timer may only download.
+    remediation: >-
+      Debian/Ubuntu: install unattended-upgrades and run dpkg-reconfigure
+      unattended-upgrades. RHEL/Fedora: install dnf-automatic and enable
+      dnf-automatic-install.timer.
+    references:
+      - https://wiki.debian.org/UnattendedUpgrades
+      - https://dnf.readthedocs.io/en/latest/automatic.html
+    tags: [updates, packages]
+    profiles: [recommended, strict]

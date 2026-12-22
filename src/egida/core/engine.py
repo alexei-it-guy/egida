@@ -138,13 +138,15 @@ async def evaluate(
                     privilege_level,
                     limitation=f"{program} is not installed on the target",
                 )
+            if check.if_missing == "manual":
+                return _missing_manual(rule, check, program, privilege_level)
             if not last:
                 continue
             return _unavailable(
                 rule, privilege_level, f"required tool not available on target: {program}"
             )
 
-        result = await executor.run(canonical(check.command))
+        result = await executor.run(canonical(check.command), timeout=check.timeout)
         if result.timed_out:
             return _result(rule, ResultStatus.ERROR, privilege_level, error="timed out")
         if result.transport_error:
@@ -165,6 +167,8 @@ async def evaluate(
                     privilege_level,
                     limitation=f"{program} is not installed on the target",
                 )
+            if check.if_missing == "manual":
+                return _missing_manual(rule, check, program, privilege_level)
             if not last:
                 continue
             return _unavailable(
@@ -192,6 +196,16 @@ async def evaluate(
                 evidence=result.stderr.strip() or result.stdout.strip(),
                 limitation=check.note or limitation,
             )
+        if result.return_code in check.partial_exit_codes:
+            return _result(
+                rule,
+                ResultStatus.MANUAL,
+                privilege_level,
+                evidence=result.stdout,
+                limitation="incomplete: "
+                + _first_stderr_line(result, f"exit code {result.return_code}")
+                + "; review what was found and what could not be read",
+            )
         if check.parse != "exit_code" and result.return_code not in check.ok_exit_codes:
             if not last:
                 continue
@@ -206,6 +220,29 @@ async def evaluate(
         return _judge(rule, check, result, privilege_level, check.note or limitation)
 
     raise AssertionError("unreachable: the last check always returns")  # pragma: no cover
+
+
+def _missing_manual(
+    rule: AuditRule, check: Check, program: str, level: PrivilegeLevel
+) -> AuditResult:
+    return _result(
+        rule,
+        ResultStatus.MANUAL,
+        level,
+        limitation=(
+            f"{program} is not installed on the target"
+            + (", nor any earlier alternative" if len(rule_chain(rule, check)) > 1 else "")
+            + "; review this control by hand"
+        ),
+    )
+
+
+def rule_chain(rule: AuditRule, check: Check) -> list[Check]:
+    for variant in rule.check:
+        chain = variant.chain()
+        if any(item is check for item in chain):
+            return chain
+    return [check]
 
 
 def _judge(

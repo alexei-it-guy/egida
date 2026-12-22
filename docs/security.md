@@ -8,9 +8,32 @@ refuses it again at run time. Commands are tokenized and never passed to a shell
 and PATH are fixed. Secret files can be stat'ed but not read. YAML is loaded with
 `safe_load`.
 
-Changes to targets will only happen in apply mode, through typed fix handlers with backup,
-diff, verification and rollback, and with anti-lockout protection for anything that
-affects SSH. That mode is not implemented yet.
+Changes to targets only happen in apply mode (`egida apply`), never during an audit.
+
+## Apply mode
+
+- Only typed handlers write, and every write step must match the separate apply list in
+  `egida.remediation.operations`. Only `/etc/login.defs` and EGIDA's own sysctl file can be
+  rewritten; backups go to a per-run directory under `/var/backups/egida`. Modes can only
+  be tightened (the sticky bit may be added), setuid/setgid bits are never set and files
+  carrying them are not touched. One-way kernel switches (`kernel.modules_disabled`...)
+  are refused because they cannot be undone.
+- Nothing is written before the plan is shown and confirmed (`--yes` for automation;
+  `--non-interactive` without `--yes` applies nothing).
+- Every change is verified by re-running its rule and undone unless it passes.
+- Changes flagged `affects_ssh` only run through the anti-lockout flow: `sshd -t` on the
+  staged file, a server-side watchdog that restores the previous configuration unless
+  confirmed, a reload, and a brand-new SSH connection before confirming. Fix types without
+  that flow are blocked before their handler runs; without a new-connection test every SSH
+  change is blocked. Neither the CLI nor any option can skip it, and undoing an SSH change
+  is guarded the same way. The watchdog script comes from a fixed template; recorded undo
+  steps can never arm a watchdog, confirm a change or write content.
+- File content travels on stdin and is not stored in the manifest. With a sudo password,
+  stdin carries the password line first; sudo consumes it and the command reads the rest.
+- The run directory (manifest, CHANGES.md, rollback.sh, local backups) is private to the
+  user. Backups hold configuration files only; secret files are only ever chmod'ed.
+  `egida apply undo` checks the host key and re-validates every recorded step, so an edited
+  manifest cannot run other commands or touch other files.
 
 ## Results never overstate
 
@@ -20,11 +43,33 @@ NOT_CHECKED. Evidence-only rules are MANUAL.
 
 ## SSH
 
-AsyncSSH with `~/.ssh/known_hosts` by default. The file is validated line by line (AsyncSSH
-silently skips bad lines), unknown hosts and changed keys are rejected, and the verified
-SHA256 fingerprint is recorded in the report. Agent forwarding is never requested,
-`--no-agent` disables agent keys, and `~/.ssh/config` is not read implicitly. A ProxyJump
-host is verified against the same known_hosts file.
+AsyncSSH uses EGIDA's persistent, per-user `known_hosts` store by default. It is stored in
+the platform's application-data directory (Windows: `%LOCALAPPDATA%\EGIDA`; macOS:
+`~/Library/Application Support/EGIDA`; Linux: `$XDG_DATA_HOME/egida`, falling back to
+`~/.local/share/egida`). `--known-hosts` can select another file to isolate trust scopes.
+The file is validated line by line (AsyncSSH silently skips bad lines), unknown hosts and
+changed keys are rejected, and the verified SHA256 fingerprint is recorded in the report.
+Agent forwarding is never requested, `--no-agent` disables agent keys, and `~/.ssh/config`
+is not read implicitly. A ProxyJump host is verified against the same store.
+
+Before a TUI SSH audit, EGIDA probes the target (and ProxyJump, when configured) without
+offering credentials. For a genuinely unknown key, the TUI displays its SHA256 fingerprint
+and requires explicit acceptance before saving it. Verify the fingerprint through a trusted
+channel before accepting. A changed or revoked key is rejected and never replaced
+automatically; the user must select a separate trust file or explicitly update the stored
+entry after independent verification. Cancelling leaves the trust store unchanged and
+sends no credentials.
+
+The TUI accepts a masked SSH password when password authentication is selected. It is
+passed straight to AsyncSSH, cleared from the form once connected, and never stored, put
+in a command line, report, console or the recent-servers file. A target password is never
+reused for a ProxyJump host. The connection flow handles every exception itself, because
+Textual's crash screen prints local variables. The TUI never asks for a sudo password:
+privileged rules run only with NOPASSWD sudo or the restricted allowlist.
+
+The TUI console shows each command line and its exit status, never command output (which
+may hold unsanitized evidence) or stdin. Server-provided text is rendered as plain text,
+never as markup.
 
 ## Privileges
 

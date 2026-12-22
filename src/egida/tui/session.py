@@ -1,0 +1,382 @@
+"""TUI state that does not depend on Textual: connection settings, the audit session and
+the list of recent servers.
+
+The TUI calls the same orchestrator as the CLI, in process. Passwords are passed straight
+to the connection and never stored on these objects.
+"""
+
+import json
+import os
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from egida.core.models import (
+    AuditReport,
+    AuditResult,
+    AuditRule,
+    AuditTarget,
+    InventoryTarget,
+    PrivilegeMode,
+    TargetFacts,
+    TargetKind,
+)
+from egida.core.orchestrator import connect, run_audit
+from egida.core.scoring import compute_score
+from egida.execution.base import (
+    ENVIRONMENT_PREFIX,
+    EnvironmentExecutor,
+    ExecutionResult,
+    Executor,
+    run_with,
+)
+from egida.execution.ssh import (
+    DEFAULT_KNOWN_HOSTS,
+    enroll_unknown_host_keys,
+    parse_proxy_jump,
+)
+from egida.platform.discovery import discover
+from egida.rules.catalogue import select_rules
+
+AuthMethod = Literal["key", "agent", "password"]
+CommandListener = Callable[[str, ExecutionResult], None]
+
+AUTH_LABEL: dict[AuthMethod, str] = {
+    "key": "clave privada",
+    "agent": "agente SSH",
+    "password": "contraseña",
+}
+MAX_RECENT_SERVERS = 20
+
+__all__ = [
+    "AuditSession",
+    "ConnectionSettings",
+    "ConsoleExecutor",
+    "RecentServer",
+    "RecentStore",
+    "enroll_unknown_host_keys",
+    "parse_settings",
+]
+
+
+@dataclass(frozen=True)
+class ConnectionSettings:
+    """Everything needed to open a target, except the password."""
+
+    local: bool = False
+    host: str = "localhost"
+    user: str = ""
+    port: int = 22
+    auth: AuthMethod = "key"
+    key_filename: str | None = None
+    proxy_jump: str | None = None
+    known_hosts: str = str(DEFAULT_KNOWN_HOSTS)
+    timeout: float = 10.0
+    privilege_mode: PrivilegeMode = PrivilegeMode.STANDARD_USER
+    authorize: bool = False
+    profile: str = "recommended"
+
+    @property
+    def allow_agent(self) -> bool:
+        return self.auth == "agent"
+
+    @property
+    def label(self) -> str:
+        if self.local:
+            return "localhost"
+        port = f":{self.port}" if self.port != 22 else ""
+        return f"{self.user}@{self.host}{port}"
+
+    def target(self) -> AuditTarget:
+        if self.local:
+            return AuditTarget(kind=TargetKind.LOCAL)
+        return AuditTarget(
+            kind=TargetKind.SSH,
+            host=self.host,
+            user=self.user,
+            port=self.port,
+            known_hosts=self.known_hosts,
+            key_filename=self.key_filename if self.auth == "key" else None,
+            timeout=self.timeout,
+            proxy_jump=self.proxy_jump,
+        )
+
+    def with_profile(self, profile: str) -> "ConnectionSettings":
+        return replace(self, profile=profile)
+
+
+def parse_settings(
+    *,
+    host: str,
+    port: str,
+    user: str,
+    auth: AuthMethod,
+    key_filename: str,
+    proxy_jump: str,
+    privilege_mode: PrivilegeMode,
+    authorize: bool,
+    profile: str,
+    has_password: bool,
+) -> ConnectionSettings:
+    """Validate the connection form; raises ValueError with a message for the user."""
+    host, user = host.strip(), user.strip()
+    if not host:
+        raise ValueError("Indica el host o la IP del servidor.")
+    if not user:
+        raise ValueError("Indica el usuario SSH.")
+    if any(char.isspace() for char in host + user) or "@" in host:
+        raise ValueError("El host y el usuario no pueden contener espacios ni '@'.")
+    try:
+        port_number = int(port.strip() or "22")
+    except ValueError as exc:
+        raise ValueError("El puerto debe ser un número.") from exc
+    if not 1 <= port_number <= 65535:
+        raise ValueError("El puerto debe estar entre 1 y 65535.")
+    key = key_filename.strip()
+    if auth == "key":
+        if not key:
+            raise ValueError("Indica el fichero de la clave privada o elige otra autenticación.")
+        key_path = Path(key).expanduser()
+        if not key_path.is_file():
+            raise ValueError(f"No existe el fichero de clave {key_path}.")
+        key = str(key_path)
+    if auth == "password" and not has_password:
+        raise ValueError("Escribe la contraseña SSH o elige otra autenticación.")
+    jump = proxy_jump.strip() or None
+    if jump is not None:
+        try:
+            parse_proxy_jump(jump)
+        except ValueError as exc:
+            raise ValueError("El jump host debe tener la forma usuario@host[:puerto].") from exc
+    return ConnectionSettings(
+        host=host,
+        user=user,
+        port=port_number,
+        auth=auth,
+        key_filename=key if auth == "key" else None,
+        proxy_jump=jump,
+        privilege_mode=privilege_mode,
+        authorize=authorize and privilege_mode != PrivilegeMode.STANDARD_USER,
+        profile=profile,
+    )
+
+
+def display_command(command: str) -> str:
+    """The command as the user should read it, without the fixed locale/PATH prefix."""
+    return command.removeprefix(ENVIRONMENT_PREFIX + " ")
+
+
+class ConsoleExecutor(Executor):
+    """Report every command and its outcome to the TUI console.
+
+    Only the command line and exit status are reported: output can hold sensitive
+    evidence and stdin can hold a sudo password, so neither is ever passed on.
+    """
+
+    def __init__(self, inner: Executor, listener: CommandListener) -> None:
+        self.inner = inner
+        self.listener = listener
+        self.remote = inner.remote
+        self.host_key_fingerprint = inner.host_key_fingerprint
+
+    async def run(
+        self, command: str, *, timeout: float = 10.0, stdin: str | None = None
+    ) -> ExecutionResult:
+        result = await run_with(self.inner, command, timeout, stdin)
+        self.listener(display_command(command), result)
+        return result
+
+    async def close(self) -> None:
+        await self.inner.close()
+
+
+class AuditSession:
+    """One open connection, reused for discovery, audits and re-audits."""
+
+    def __init__(self, settings: ConnectionSettings, root: Path, listener: CommandListener) -> None:
+        self.settings = settings
+        self.root = root
+        self.listener = listener
+        self.executor: Executor | None = None
+        self.facts: TargetFacts | None = None
+        self.report: AuditReport | None = None
+        self.rules: list[AuditRule] = []
+
+    @property
+    def connected(self) -> bool:
+        return self.executor is not None
+
+    async def open(self, password: str | None = None) -> None:
+        raw = await connect(
+            self.settings.target(), allow_agent=self.settings.allow_agent, password=password
+        )
+        self.executor = ConsoleExecutor(raw, self.listener)
+
+    async def explore(self) -> TargetFacts:
+        self.facts = await discover(EnvironmentExecutor(self._executor()))
+        return self.facts
+
+    async def audit(self) -> AuditReport:
+        """Run the selected profile; discovery is reused when :meth:`explore` ran first."""
+        self.rules = select_rules(self.root, self.settings.profile)
+        self.report = await run_audit(
+            self.settings.target(),
+            self.rules,
+            self._executor(),
+            privilege_mode=self.settings.privilege_mode,
+            authorize=self.settings.authorize,
+            prompt=False,
+            facts=self.facts,
+        )
+        return self.report
+
+    @property
+    def score(self) -> int | None:
+        if self.report is None:
+            return None
+        return compute_score(self.rules, self.report.results)
+
+    def result_for(self, rule_id: str) -> AuditResult | None:
+        if self.report is None:
+            return None
+        return next((item for item in self.report.results if item.rule_id == rule_id), None)
+
+    async def close(self) -> None:
+        executor, self.executor = self.executor, None
+        if executor is not None:
+            await executor.close()
+
+    def _executor(self) -> Executor:
+        if self.executor is None:
+            raise RuntimeError("the session is not connected")
+        return self.executor
+
+
+@dataclass
+class RecentServer:
+    """A server shown in the connection screen; never holds credentials or key paths."""
+
+    host: str
+    user: str
+    port: int = 22
+    name: str = ""
+    os: str = ""
+    proxy_jump: str | None = None
+    last_audit: str | None = None
+    score: int | None = None
+    source: Literal["recent", "inventory"] = field(default="recent", compare=False)
+
+    @property
+    def key(self) -> str:
+        return f"{self.user}@{self.host}:{self.port}"
+
+    @classmethod
+    def from_inventory(cls, item: InventoryTarget) -> "RecentServer":
+        return cls(
+            host=item.host,
+            user=item.user,
+            port=item.port,
+            proxy_jump=item.proxy_jump,
+            source="inventory",
+        )
+
+
+def recent_from_session(session: AuditSession) -> RecentServer | None:
+    settings, report = session.settings, session.report
+    if settings.local or report is None:
+        return None
+    facts = report.target_facts
+    return RecentServer(
+        host=settings.host,
+        user=settings.user,
+        port=settings.port,
+        name=(facts.hostname if facts else None) or settings.host,
+        os=report.distribution or "",
+        proxy_jump=settings.proxy_jump,
+        last_audit=report.finished_at.isoformat(),
+        score=session.score,
+    )
+
+
+class RecentStore:
+    """Recently audited servers, kept next to EGIDA's known_hosts store.
+
+    ``path=None`` keeps the list in memory only. A missing or unreadable file is treated
+    as an empty list: the history is a convenience, never a reason to stop.
+    """
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self._memory: list[RecentServer] = []
+
+    def load(self) -> list[RecentServer]:
+        if self.path is None:
+            return list(self._memory)
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        servers: list[RecentServer] = []
+        if isinstance(raw, list):
+            for item in raw:
+                try:
+                    servers.append(
+                        RecentServer(
+                            host=str(item["host"]),
+                            user=str(item["user"]),
+                            port=int(item.get("port", 22)),
+                            name=str(item.get("name") or ""),
+                            os=str(item.get("os") or ""),
+                            proxy_jump=item.get("proxy_jump") or None,
+                            last_audit=item.get("last_audit") or None,
+                            score=item.get("score"),
+                        )
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return servers[:MAX_RECENT_SERVERS]
+
+    def record(self, server: RecentServer) -> None:
+        servers = [item for item in self.load() if item.key != server.key]
+        servers.insert(0, server)
+        servers = servers[:MAX_RECENT_SERVERS]
+        if self.path is None:
+            self._memory = servers
+            return
+        payload = [
+            {key: value for key, value in asdict(item).items() if key != "source"}
+            for item in servers
+        ]
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            temporary = self.path.with_suffix(".tmp")
+            descriptor = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2)
+            os.replace(temporary, self.path)
+        except OSError:
+            return
+
+
+DEFAULT_RECENT_SERVERS = DEFAULT_KNOWN_HOSTS.parent / "recent-servers.json"
+
+
+def relative_age(timestamp: str | None, now: datetime | None = None) -> str:
+    if not timestamp:
+        return "—"
+    try:
+        moment = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return "—"
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    seconds = ((now or datetime.now(UTC)) - moment).total_seconds()
+    if seconds < 3600:
+        return "hace un momento" if seconds < 120 else f"hace {int(seconds // 60)} min"
+    if seconds < 86400:
+        hours = int(seconds // 3600)
+        return f"hace {hours} h"
+    days = int(seconds // 86400)
+    return "hace 1 día" if days == 1 else f"hace {days} días"

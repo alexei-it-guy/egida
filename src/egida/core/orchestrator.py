@@ -9,6 +9,7 @@ from egida.core.models import (
     AuditTarget,
     PrivilegeMode,
     ResultStatus,
+    TargetFacts,
     TargetKind,
 )
 from egida.core.scheduler import AuditScheduler
@@ -19,7 +20,9 @@ from egida.platform.discovery import discover
 from egida.privileges.manager import PrivilegeManager
 
 
-async def connect(target: AuditTarget, *, allow_agent: bool = True) -> Executor:
+async def connect(
+    target: AuditTarget, *, allow_agent: bool = True, password: str | None = None
+) -> Executor:
     """Open the executor for a target; raises EgidaError subclasses on failure."""
     if target.kind == TargetKind.LOCAL:
         return LocalExecutor()
@@ -32,6 +35,7 @@ async def connect(target: AuditTarget, *, allow_agent: bool = True) -> Executor:
         timeout=target.timeout,
         allow_agent=allow_agent,
         proxy_jump=target.proxy_jump,
+        password=password,
     )
 
 
@@ -43,10 +47,13 @@ async def run_audit(
     privilege_mode: PrivilegeMode = PrivilegeMode.STANDARD_USER,
     authorize: bool = False,
     prompt: bool = False,
+    facts: TargetFacts | None = None,
 ) -> AuditReport:
+    """Audit a connected target; ``facts`` skips discovery when the caller already ran it."""
     started = datetime.now(UTC)
     environment = EnvironmentExecutor(executor)
-    facts = await discover(environment)
+    if facts is None:
+        facts = await discover(environment)
     manager = PrivilegeManager(
         privilege_mode, executor=environment, target_uid=facts.uid, target_label=_label(target)
     )

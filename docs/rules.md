@@ -58,9 +58,11 @@ check:
 | `ok_exit_codes` | Exit codes whose output is meaningful; default `[0]` |
 | `not_applicable_exit_codes` | Exit codes meaning the control does not apply |
 | `fallback` | Next check when the program is missing or the exit code is not OK |
-| `if_missing` | `fallback` (default) or `not_applicable` |
+| `if_missing` | `fallback` (default), `not_applicable`, or `manual` (no alternative tool exists: a human must check, e.g. filtering upstream) |
+| `partial_exit_codes` | Exit codes of a command that ran but could not read everything: MANUAL with what was found, never PASS |
 | `init` | `systemd` or `openrc`; another known init system gives NOT_APPLICABLE |
 | `collect` | Evidence only; the result is MANUAL |
+| `timeout` | Seconds the command may run; default 10, at most 300 |
 | `note` | Shown as the result's limitation when this check produced it |
 
 ## Operators
@@ -82,4 +84,34 @@ files (`/etc/shadow`, `/etc/gshadow`, host and user private keys) can be inspect
 
 `profiles/*.yaml` can list `rules`, `select` every rule tagged with a name in its
 `profiles` field, and `extends` another profile. Shipped: `essential`, `recommended`
-(default), `strict`, plus `basic` and `standard` for compatibility.
+(default), `strict`, plus `basic` (alias of `essential`) and `standard` (alias of `strict`)
+for compatibility.
+
+Rules that would break a legitimate role list it in `conflicts_with_roles` and stay out of
+`recommended`: `network.ip-forwarding-disabled` is strict-only because routers, hypervisors,
+container hosts and VPN gateways need forwarding.
+
+## Fix metadata
+
+`fix` names a typed handler and its parameters. `file_permissions`, `sysctl`,
+`login_defs` and `sshd_option` (through the anti-lockout flow) are implemented (see `docs/architecture.md`, Apply mode); the others are
+listed as unsupported in the plan until their handler exists. Types in use:
+`file_permissions` (path, mode), `sysctl` (key, value, persisted in `/etc/sysctl.d`),
+`sshd_option` (option, value, written to `sshd_config`, always with `affects_ssh`),
+`login_defs` (key, value in `/etc/login.defs`), `service_state` (unit, state) and
+`mount_options` (path, options to add in `/etc/fstab`).
+
+"Any of these daemons" rules (time sync, persistent logs, dnf-automatic) chain one
+`systemctl is-active` per unit: every link but the last accepts only exit 0, so an inactive
+or unknown unit moves on to the next, and the last link judges with its own `note`.
+
+Mount rules read `findmnt -n -o TARGET,OPTIONS -T <path>` and require TARGET to be the
+path itself: when `/tmp` is not its own mount, the root filesystem's options do not count.
+Without findmnt (busybox) they fall back to `/proc/mounts`.
+
+`filesystem.world-writable-files` scans the root filesystem with `find -xdev`; it needs
+sudo, is strict-only and has a 120 s timeout.
+
+SSH option rules read `sshd -T` (effective config) and fall back to `sshd_config` when it
+fails; an unset option is judged by its OpenSSH default (`missing: pass` or `fail`). Cipher,
+MAC and KEX defaults depend on the OpenSSH version, so their fallback is MANUAL.

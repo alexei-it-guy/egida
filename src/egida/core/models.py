@@ -139,9 +139,13 @@ class Check(BaseModel):
     ok_exit_codes: list[int] = Field(default_factory=lambda: [0])
     #: Exit codes meaning the control does not apply on this host.
     not_applicable_exit_codes: list[int] = Field(default_factory=list)
-    #: What a missing program means: try the fallback, or the control does not apply
-    #: (e.g. no sshd binary means there is no SSH server to audit).
-    if_missing: Literal["fallback", "not_applicable"] = "fallback"
+    #: What a missing program means: try the fallback, the control does not apply (no
+    #: sshd binary means there is no SSH server to audit), or a human must check it
+    #: (no firewall tool at all: filtering may happen upstream).
+    if_missing: Literal["fallback", "not_applicable", "manual"] = "fallback"
+    #: Exit codes of a command that ran but could not see everything (``find`` meeting
+    #: an unreadable directory): the result is MANUAL with what was found, never PASS.
+    partial_exit_codes: list[int] = Field(default_factory=list)
     #: Init system this command needs; on a host known to use another one the result is
     #: NOT_APPLICABLE instead of a misleading error.
     init: Literal["systemd", "openrc"] | None = None
@@ -149,6 +153,8 @@ class Check(BaseModel):
     fallback: "Check | None" = None
     #: Shown with the result when this command produced it.
     note: str | None = None
+    #: Seconds the command may run; slow scans (``find`` over a filesystem) raise it.
+    timeout: float = Field(default=10.0, gt=0, le=300)
 
     @model_validator(mode="after")
     def needs_expectation(self) -> "Check":

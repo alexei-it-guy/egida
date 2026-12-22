@@ -25,6 +25,7 @@ rules:
     references: [https://man.openbsd.org/sshd_config#PermitRootLogin]
     tags: [ssh, authentication]
     profiles: [essential, recommended, strict]
+    fix: {type: sshd_option, params: {option: PermitRootLogin, value: "no"}}
     flags: {affects_ssh: true}
     preconditions: [admin_user_verified]
 
@@ -52,6 +53,7 @@ rules:
     references: [https://man.openbsd.org/sshd_config#PasswordAuthentication]
     tags: [ssh, authentication]
     profiles: [recommended, strict]
+    fix: {type: sshd_option, params: {option: PasswordAuthentication, value: "no"}}
     flags: {affects_ssh: true}
     preconditions: [admin_has_key]
 
@@ -79,3 +81,212 @@ rules:
     references: [https://www.openssh.com/]
     tags: [ssh, packages]
     profiles: [recommended, strict]
+
+  - id: ssh.empty-passwords-disabled
+    title: SSH refuses accounts with empty passwords
+    description: >-
+      An account without a password must never be reachable over the network.
+    category: ssh
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: permitemptypasswords, operator: equals, value: "no"}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        parse: key_value
+        expect: {key: permitemptypasswords, operator: equals, value: "no", missing: pass}
+        note: read from sshd_config; Include and Match blocks were not resolved; unset means the default, no
+    remediation: Set PermitEmptyPasswords no.
+    references: [https://man.openbsd.org/sshd_config#PermitEmptyPasswords]
+    tags: [ssh, authentication]
+    profiles: [essential, recommended, strict]
+    fix: {type: sshd_option, params: {option: PermitEmptyPasswords, value: "no"}}
+    flags: {affects_ssh: true}
+
+  - id: ssh.max-auth-tries
+    title: SSH allows at most 4 authentication attempts per connection
+    description: >-
+      A low MaxAuthTries slows down password guessing and logs failures sooner.
+    category: ssh
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: maxauthtries, operator: numeric_lte, value: "4"}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        parse: key_value
+        expect: {key: maxauthtries, operator: numeric_lte, value: "4", missing: fail}
+        note: read from sshd_config; Include and Match blocks were not resolved; unset means the default, 6
+    remediation: Set MaxAuthTries 4 or lower.
+    references: [https://man.openbsd.org/sshd_config#MaxAuthTries]
+    tags: [ssh, authentication]
+    profiles: [recommended, strict]
+    fix: {type: sshd_option, params: {option: MaxAuthTries, value: "4"}}
+    flags: {affects_ssh: true}
+
+  - id: ssh.x11-forwarding-disabled
+    title: SSH X11 forwarding is disabled
+    description: >-
+      Servers rarely need X11 forwarding, and it exposes the client's display to the server.
+    category: ssh
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: x11forwarding, operator: equals, value: "no"}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        parse: key_value
+        expect: {key: x11forwarding, operator: equals, value: "no", missing: pass}
+        note: read from sshd_config; Include and Match blocks were not resolved; unset means the default, no
+    remediation: Set X11Forwarding no unless graphical applications are run over SSH.
+    references: [https://man.openbsd.org/sshd_config#X11Forwarding]
+    tags: [ssh, forwarding]
+    profiles: [recommended, strict]
+    fix: {type: sshd_option, params: {option: X11Forwarding, value: "no"}}
+    flags: {affects_ssh: true}
+
+  - id: ssh.weak-ciphers-disabled
+    title: SSH offers no CBC, 3DES or RC4 ciphers
+    description: >-
+      CBC modes, 3DES and RC4 (arcfour) have practical attacks or weak security margins.
+    category: ssh
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: ciphers, operator: not_regex, value: '(^|,)[^,]*(-cbc|arcfour|3des|rijndael)[^,]*(,|$)'}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        collect: true
+        note: >-
+          sshd -T was not available; an unset option means the defaults of the installed
+          OpenSSH version, which EGIDA cannot know, so the configuration needs review
+    remediation: Restrict Ciphers to AEAD and CTR modes. On RHEL and Fedora use the system crypto-policies instead of sshd_config.
+    references: [https://man.openbsd.org/sshd_config#Ciphers]
+    tags: [ssh, cryptography]
+    profiles: [recommended, strict]
+    fix: {type: sshd_option, params: {option: Ciphers, value: "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr"}}
+    flags: {affects_ssh: true}
+
+  - id: ssh.weak-macs-disabled
+    title: SSH offers no MD5, SHA-1 or 64-bit MACs
+    description: >-
+      MD5 and SHA-1 MACs and the 64-bit UMAC are below current recommendations; the OpenSSH defaults still include hmac-sha1.
+    category: ssh
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: macs, operator: not_regex, value: '(^|,)(hmac-md5|hmac-ripemd160|hmac-sha1|umac-64)[^,]*(,|$)'}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        collect: true
+        note: >-
+          sshd -T was not available; an unset option means the defaults of the installed
+          OpenSSH version, which EGIDA cannot know, so the configuration needs review
+    remediation: Restrict MACs to SHA-2 and UMAC-128, preferring the -etm variants. On RHEL and Fedora use the system crypto-policies.
+    references: [https://man.openbsd.org/sshd_config#MACs]
+    tags: [ssh, cryptography]
+    profiles: [recommended, strict]
+    fix: {type: sshd_option, params: {option: MACs, value: "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256"}}
+    flags: {affects_ssh: true}
+
+  - id: ssh.weak-kex-disabled
+    title: SSH offers no SHA-1 Diffie-Hellman key exchange
+    description: >-
+      diffie-hellman-group1-sha1, group14-sha1 and group-exchange-sha1 rely on SHA-1 or a 1024-bit group.
+    category: ssh
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    optional: true
+    check:
+      command: sshd -T
+      if_missing: not_applicable
+      parse: key_value
+      expect: {key: kexalgorithms, operator: not_regex, value: '(^|,)diffie-hellman-group(1|14|-exchange)-sha1(,|$)'}
+      note: evaluated against the effective sshd configuration
+      fallback:
+        command: cat -- /etc/ssh/sshd_config
+        collect: true
+        note: >-
+          sshd -T was not available; an unset option means the defaults of the installed
+          OpenSSH version, which EGIDA cannot know, so the configuration needs review
+    remediation: Remove the SHA-1 Diffie-Hellman methods from KexAlgorithms. On RHEL and Fedora use the system crypto-policies.
+    references: [https://man.openbsd.org/sshd_config#KexAlgorithms]
+    tags: [ssh, cryptography]
+    profiles: [recommended, strict]
+    fix: {type: sshd_option, params: {option: KexAlgorithms, value: "curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256"}}
+    flags: {affects_ssh: true}
+
+  - id: ssh.config-permissions
+    title: sshd_config is writable only by root and not world-readable
+    description: >-
+      Only root should be able to change sshd_config. CIS asks for 600; Debian ships 644, which is not a vulnerability by itself, so this rule is strict only.
+    category: ssh
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    optional: true
+    check:
+      command: stat -c %a -- /etc/ssh/sshd_config
+      parse: raw
+      not_applicable_exit_codes: [1]
+      expect: {operator: mode_within, value: "600"}
+    remediation: Set the mode of /etc/ssh/sshd_config to 600, owned by root.
+    references: [https://man.openbsd.org/sshd_config]
+    tags: [ssh, filesystem]
+    profiles: [strict]
+    fix: {type: file_permissions, params: {path: /etc/ssh/sshd_config, mode: "0600"}}
+
+  - id: ssh.host-key-permissions
+    title: The SSH host private key is not readable by other users
+    description: >-
+      A readable host private key lets anyone impersonate the server. Only the file mode is inspected; the key is never read.
+    category: ssh
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    optional: true
+    check:
+      - when: [rhel, fedora]
+        command: stat -c %a -- /etc/ssh/ssh_host_ed25519_key
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: mode_within, value: "640"}
+        note: RHEL and Fedora use 0640 with the ssh_keys group by design
+      - command: stat -c %a -- /etc/ssh/ssh_host_ed25519_key
+        parse: raw
+        not_applicable_exit_codes: [1]
+        expect: {operator: mode_within, value: "600"}
+    remediation: Set the mode of the host private keys to 600 (640 with group ssh_keys on RHEL and Fedora).
+    references: [https://man.openbsd.org/sshd#FILES]
+    tags: [ssh, filesystem]
+    profiles: [essential, recommended, strict]
+    fix: {type: file_permissions, params: {path: /etc/ssh/ssh_host_ed25519_key, mode: "0600"}}

@@ -83,6 +83,17 @@ def test_unknown_fields_and_missing_expect_are_rejected(tmp_path: Path) -> None:
         load_rules(tmp_path)
 
 
+@pytest.mark.parametrize("timeout", ["0", "301", "-5"])
+def test_check_timeout_is_bounded(tmp_path: Path, timeout: str) -> None:
+    (tmp_path / "a.yaml").write_text(
+        "rules:\n  - {id: a.b, title: t, category: c, severity: high,\n"
+        f"     check: {{command: uname -r, collect: true, timeout: {timeout}}}}}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuleValidationError, match="timeout"):
+        load_rules(tmp_path)
+
+
 def test_duplicate_ids_are_rejected(tmp_path: Path) -> None:
     _write(tmp_path)
     (tmp_path / "copy.yaml").write_text((tmp_path / "rules.yaml").read_text(), encoding="utf-8")

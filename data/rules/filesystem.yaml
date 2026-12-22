@@ -17,3 +17,227 @@ rules:
     tags: [filesystem, authentication]
     profiles: [essential, recommended, strict]
     fix: {type: file_permissions, params: {path: /etc/shadow, mode: "0640"}}
+
+  - id: filesystem.gshadow-permissions
+    title: /etc/gshadow is not readable by other users
+    description: >-
+      /etc/gshadow holds group password hashes and administrators. Only its metadata is
+      inspected; its content is never read.
+    category: filesystem
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: stat -c %a -- /etc/gshadow
+      parse: raw
+      expect: {operator: mode_within, value: "640"}
+      not_applicable_exit_codes: [1]
+      note: Hosts without /etc/gshadow (Alpine by default) do not apply.
+    remediation: Set the mode of /etc/gshadow to 640 or stricter.
+    references: [https://man7.org/linux/man-pages/man5/gshadow.5.html]
+    tags: [filesystem, authentication]
+    profiles: [essential, recommended, strict]
+    fix: {type: file_permissions, params: {path: /etc/gshadow, mode: "0640"}}
+
+  - id: filesystem.passwd-permissions
+    title: /etc/passwd is writable only by root
+    description: Write access to /etc/passwd lets an account give itself UID 0.
+    category: filesystem
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: stat -c %a -- /etc/passwd
+      parse: raw
+      expect: {operator: mode_within, value: "644"}
+    remediation: Set the mode of /etc/passwd to 644.
+    references: [https://man7.org/linux/man-pages/man5/passwd.5.html]
+    tags: [filesystem, users]
+    profiles: [essential, recommended, strict]
+    fix: {type: file_permissions, params: {path: /etc/passwd, mode: "0644"}}
+
+  - id: filesystem.group-permissions
+    title: /etc/group is writable only by root
+    description: Write access to /etc/group lets an account join sudo, wheel or any group.
+    category: filesystem
+    severity: high
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: stat -c %a -- /etc/group
+      parse: raw
+      expect: {operator: mode_within, value: "644"}
+    remediation: Set the mode of /etc/group to 644.
+    references: [https://man7.org/linux/man-pages/man5/group.5.html]
+    tags: [filesystem, users]
+    profiles: [essential, recommended, strict]
+    fix: {type: file_permissions, params: {path: /etc/group, mode: "0644"}}
+
+  - id: filesystem.sudoers-permissions
+    title: /etc/sudoers is read-only and not readable by other users
+    description: >-
+      sudo refuses a world-writable sudoers file, but a readable one discloses who may run
+      what as root.
+    category: filesystem
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: stat -c %a -- /etc/sudoers
+      parse: raw
+      expect: {operator: mode_within, value: "440"}
+      not_applicable_exit_codes: [1]
+      note: Hosts without sudo do not apply.
+    remediation: Set the mode of /etc/sudoers to 440 (edit it only with visudo).
+    references: [https://man7.org/linux/man-pages/man5/sudoers.5.html]
+    tags: [filesystem, privileges]
+    profiles: [recommended, strict]
+    fix: {type: file_permissions, params: {path: /etc/sudoers, mode: "0440"}}
+
+  - id: filesystem.crontab-permissions
+    title: /etc/crontab is not readable by other users
+    description: The system crontab shows which root jobs run and when.
+    category: filesystem
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: stat -c %a -- /etc/crontab
+      parse: raw
+      expect: {operator: mode_within, value: "600"}
+      not_applicable_exit_codes: [1]
+      note: Hosts without /etc/crontab (Alpine uses /etc/crontabs) do not apply.
+    remediation: Set the mode of /etc/crontab to 600.
+    references: [https://man7.org/linux/man-pages/man5/crontab.5.html]
+    tags: [filesystem, scheduling]
+    profiles: [strict]
+    fix: {type: file_permissions, params: {path: /etc/crontab, mode: "0600"}}
+
+  - id: filesystem.tmp-sticky
+    title: /tmp has the sticky bit
+    description: Without it, any user can delete or replace other users' files in /tmp.
+    category: filesystem
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: stat -L -c %a -- /tmp
+      parse: raw
+      expect: {operator: regex, value: "^[1357][0-7]{3}$"}
+    remediation: Set the mode of /tmp to 1777.
+    references: [https://man7.org/linux/man-pages/man1/chmod.1.html]
+    tags: [filesystem]
+    profiles: [essential, recommended, strict]
+    fix: {type: file_permissions, params: {path: /tmp, mode: "1777"}}
+
+  - id: filesystem.world-writable-files
+    title: No world-writable regular files on the root filesystem
+    description: >-
+      A file any user can write may be a script or configuration that root later runs or
+      reads. The scan stays on the root filesystem and can take a while on large hosts.
+    category: filesystem
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    privilege: sudo
+    check:
+      command: find / -xdev -type f -perm -0002
+      parse: lines
+      expect: {operator: empty}
+      timeout: 120
+      # Unreadable directories (unprivileged containers): MANUAL with what was found.
+      partial_exit_codes: [1]
+    remediation: Remove write access for others (chmod o-w) or delete the listed files.
+    references: [https://man7.org/linux/man-pages/man1/find.1.html]
+    tags: [filesystem, permissions]
+    profiles: [strict]
+
+  - id: filesystem.tmp-nosuid-nodev
+    title: /tmp is a separate mount with nosuid and nodev
+    description: >-
+      A separate /tmp keeps a full temporary directory from filling the root filesystem;
+      nosuid and nodev stop it from hosting setuid binaries and device files. When /tmp is
+      not its own mount the root filesystem's options do not count.
+    category: filesystem
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /tmp
+      parse: raw
+      expect: {operator: regex, value: '^/tmp\s+(?=\S*\bnosuid\b)(?=\S*\bnodev\b)'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect:
+          operator: any_regex
+          value: ['^\S+ /tmp \S+ (?=\S*\bnosuid\b)(?=\S*\bnodev\b)']
+        note: evaluated from /proc/mounts
+    remediation: >-
+      Mount /tmp separately (a tmpfs, or systemctl enable tmp.mount) with
+      nosuid,nodev in /etc/fstab.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [strict]
+    fix: {type: mount_options, params: {path: /tmp, add: [nosuid, nodev]}}
+
+  - id: filesystem.tmp-noexec
+    title: /tmp is mounted noexec
+    description: >-
+      noexec stops programs being run straight from /tmp, a common foothold for dropped
+      payloads. Some installers unpack and run code there; test before enforcing.
+    category: filesystem
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /tmp
+      parse: raw
+      expect: {operator: regex, value: '^/tmp\s+\S*\bnoexec\b'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect: {operator: any_regex, value: ['^\S+ /tmp \S+ \S*\bnoexec\b']}
+        note: evaluated from /proc/mounts
+    remediation: Add noexec to the /tmp entry in /etc/fstab once installers are known to cope.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [strict]
+    fix: {type: mount_options, params: {path: /tmp, add: [noexec]}}
+
+  - id: filesystem.dev-shm-nosuid-nodev
+    title: /dev/shm is mounted with nosuid and nodev
+    description: >-
+      Shared memory is world-writable; without nosuid and nodev it can host setuid binaries
+      and device files.
+    category: filesystem
+    severity: medium
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /dev/shm
+      parse: raw
+      expect: {operator: regex, value: '^/dev/shm\s+(?=\S*\bnosuid\b)(?=\S*\bnodev\b)'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect:
+          operator: any_regex
+          value: ['^\S+ /dev/shm \S+ (?=\S*\bnosuid\b)(?=\S*\bnodev\b)']
+        note: evaluated from /proc/mounts
+    remediation: Mount /dev/shm as tmpfs with nosuid,nodev in /etc/fstab.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [recommended, strict]
+    fix: {type: mount_options, params: {path: /dev/shm, add: [nosuid, nodev]}}
+
+  - id: filesystem.dev-shm-noexec
+    title: /dev/shm is mounted noexec
+    description: noexec stops programs being run from world-writable shared memory.
+    category: filesystem
+    severity: low
+    distributions: [debian, ubuntu, rhel, fedora, alpine]
+    check:
+      command: findmnt -n -o TARGET,OPTIONS -T /dev/shm
+      parse: raw
+      expect: {operator: regex, value: '^/dev/shm\s+\S*\bnoexec\b'}
+      fallback:
+        command: cat -- /proc/mounts
+        parse: lines
+        expect: {operator: any_regex, value: ['^\S+ /dev/shm \S+ \S*\bnoexec\b']}
+        note: evaluated from /proc/mounts
+    remediation: Add noexec to the /dev/shm entry in /etc/fstab.
+    references: [https://man7.org/linux/man-pages/man8/mount.8.html]
+    tags: [filesystem, mounts]
+    profiles: [strict]
+    fix: {type: mount_options, params: {path: /dev/shm, add: [noexec]}}
