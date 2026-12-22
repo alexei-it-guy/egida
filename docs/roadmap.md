@@ -67,4 +67,7 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   the only undo for password logins, which `egida apply undo` does not support.
 - Done: apply and undo from the TUI against the Debian 13 lab VM (password login as root;
   `sysctl`, `login_defs`, `sshd_option` with anti-lockout, `service_state`).
-- Remaining: batch inventory audits, CI on Linux/macOS/Windows and packaging.
+- Done: CI on Linux, macOS and Windows (Python 3.12 and 3.13): ruff, mypy, pytest, and a
+  wheel build that is installed clean and loads the catalogue it carries.
+- Remaining: batch inventory audits and packaging (release builds, pipx, a standalone
+  binary).
