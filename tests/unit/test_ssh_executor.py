@@ -89,7 +89,7 @@ async def _executor(known_hosts: str, connector: FakeConnector, **kwargs: Any) -
 
 async def test_unknown_or_changed_host_key_is_rejected(known_hosts: str) -> None:
     connector = FakeConnector(asyncssh.HostKeyNotVerifiable("Host key is not trusted"))
-    with pytest.raises(HostKeyValidationError, match="unknown or does not match"):
+    with pytest.raises(HostKeyValidationError, match="not in known_hosts yet"):
         await _executor(known_hosts, connector)
 
 

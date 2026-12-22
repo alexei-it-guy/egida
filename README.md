@@ -39,6 +39,7 @@ egida rules show kernel.aslr-enabled
 egida audit local --profile essential --output text
 egida audit ssh user@example.org --output html --report audit.html
 egida audit ssh user@example.org --known-hosts ./known_hosts --no-agent --output text
+egida hostkeys add user@example.org          # show the fingerprint, trust it on "yes"
 egida audit local --privilege-mode sudo-on-demand --authorize
 egida audit ssh auditor@web01 --privilege-mode sudo-on-demand --authorize --output text
 egida privileges sudoers --ssh auditor@web01 --output egida-audit.sudoers
@@ -54,7 +55,7 @@ the worst exit code of the batch, an unreachable host counting as 2. When sudo m
 (`--authorize` without `--non-interactive`), hosts are audited one at a time and each asks
 for its own password.
 
-SSH host-key checking is mandatory: EGIDA's persistent app-data `known_hosts` store is used by default (override with `--known-hosts`), unknown hosts require explicit fingerprint acceptance in the TUI, changed keys are rejected, and verified fingerprints are recorded in reports. Before any rule runs, EGIDA discovers the remote distribution, kernel, UID, and installed tools; rules for other distributions, other init systems or missing tools are `NOT_APPLICABLE` or `ERROR`, never `FAIL`; evidence-only rules are `MANUAL`. Exit codes are designed for automation: 0 means no FAIL/ERROR, 1 means a failed control, and 2 means an operational error. See `docs/` for architecture, security, development, rules, and roadmap.
+SSH host-key checking is mandatory: EGIDA's persistent app-data `known_hosts` store is used by default (override with `--known-hosts`), unknown hosts require explicit fingerprint acceptance (in the TUI, or with `egida hostkeys add USER@HOST`), changed keys are rejected, and verified fingerprints are recorded in reports. Before any rule runs, EGIDA discovers the remote distribution, kernel, UID, and installed tools; rules for other distributions, other init systems or missing tools are `NOT_APPLICABLE` or `ERROR`, never `FAIL`; evidence-only rules are `MANUAL`. Exit codes are designed for automation: 0 means no FAIL/ERROR, 1 means a failed control, and 2 means an operational error. See `docs/` for architecture, security, development, rules, and roadmap.
 
 `egida tui` opens the terminal interface: a connection screen (key file, SSH agent or a
 masked password that is never stored; jump host; recent servers and inventory import)

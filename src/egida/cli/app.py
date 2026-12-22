@@ -15,6 +15,7 @@ from egida.cli.batch import (
     report_names,
     target_label,
 )
+from egida.cli.hostkeys import hostkeys_app
 from egida.core.exceptions import EgidaError, RuleValidationError
 from egida.core.inventory import parse_inventory
 from egida.core.models import (
@@ -51,6 +52,7 @@ app.add_typer(system_app, name="system")
 app.add_typer(audit_app, name="audit")
 app.add_typer(rules_app, name="rules")
 app.add_typer(reports_app, name="reports")
+app.add_typer(hostkeys_app, name="hostkeys")
 
 privileges_app = typer.Typer(help="Least-privilege helpers; EGIDA never applies them.")
 app.add_typer(privileges_app, name="privileges")
