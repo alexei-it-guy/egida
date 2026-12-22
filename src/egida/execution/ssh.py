@@ -137,11 +137,47 @@ def _ensure_default_known_hosts(path: Path) -> None:
         ) from exc
 
 
+def stored_host_key_algorithms(known_hosts: str | None, host: str, port: int) -> list[str]:
+    """Signature algorithms of the plain keys known_hosts trusts for ``host``:``port``.
+
+    A server usually has several host keys (Ed25519, ECDSA, RSA). Asking only for the
+    stored types makes it present the stored key, as a real connection does; otherwise
+    a probe could fetch another of its keys and take it for a changed one. Empty when
+    nothing is stored or trust comes from a CA, so the probe asks for any type.
+    """
+    if not known_hosts or not Path(known_hosts).is_file():
+        return []
+    try:
+        known = asyncssh.read_known_hosts(known_hosts)
+    except (OSError, ValueError):
+        return []
+    trusted, ca_keys, _revoked, x509, _revoked_certs, subjects, _ = known.match(host, "", port)
+    if ca_keys or x509 or subjects:
+        return []
+    algorithms: list[str] = []
+    for key in trusted:
+        for algorithm in key.sig_algorithms:
+            name = algorithm.decode("ascii")
+            if name not in algorithms:
+                algorithms.append(name)
+    return algorithms
+
+
 async def probe_host_key(
-    host: str, port: int, timeout: float, *, tunnel: Any | None = None
+    host: str,
+    port: int,
+    timeout: float,
+    *,
+    tunnel: Any | None = None,
+    known_hosts: str | None = None,
 ) -> HostKeyProbe:
-    """Fetch a server key without offering credentials or accepting the key."""
+    """Fetch a server key without offering credentials or accepting the key.
+
+    With ``known_hosts``, ask only for the key types stored for the host (see
+    :func:`stored_host_key_algorithms`).
+    """
     client = _HostKeyProbeClient()
+    algorithms = stored_host_key_algorithms(known_hosts, host, port)
     options: dict[str, Any] = {
         "username": "egida-host-key-probe",
         "port": port,
@@ -158,12 +194,21 @@ async def probe_host_key(
     }
     if tunnel is not None:
         options["tunnel"] = tunnel
+    if algorithms:
+        options["server_host_key_algs"] = algorithms
     try:
         await asyncssh.connect(host, **options)
     except asyncssh.HostKeyNotVerifiable as exc:
         if client.key is None:
             raise HostKeyValidationError(f"could not retrieve the host key for {host}") from exc
         return HostKeyProbe(host, client.address, port, client.key)
+    except asyncssh.KeyExchangeFailed as exc:
+        if algorithms:
+            raise HostKeyValidationError(
+                f"host key for {host} does not match known_hosts: the server no longer "
+                "offers the stored key type; verify it before changing the stored key"
+            ) from exc
+        raise _translate(exc, "egida-host-key-probe", host, port) from exc
     except (asyncssh.Error, OSError, TimeoutError) as exc:
         raise _translate(exc, "egida-host-key-probe", host, port) from exc
     raise HostKeyValidationError(f"host key probe unexpectedly accepted {host}")
@@ -265,7 +310,7 @@ async def enroll_unknown_host_keys(
         except ValueError as exc:
             raise HostKeyValidationError(str(exc)) from exc
 
-        jump_probe = await probe_host_key(jump_host, jump_port, timeout)
+        jump_probe = await probe_host_key(jump_host, jump_port, timeout, known_hosts=known_hosts)
         if not await enroll(jump_probe):
             return False
         try:
@@ -285,7 +330,9 @@ async def enroll_unknown_host_keys(
             raise _translate(exc, jump_user, jump_host, jump_port, " (jump host)") from exc
 
     try:
-        target_probe = await probe_host_key(host, port, timeout, tunnel=jump_connection)
+        target_probe = await probe_host_key(
+            host, port, timeout, tunnel=jump_connection, known_hosts=known_hosts
+        )
         return await enroll(target_probe)
     finally:
         if jump_connection is not None:

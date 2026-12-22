@@ -517,3 +517,66 @@ async def test_proxy_jump_keys_are_confirmed_before_target_authentication(
         target_server.close()
         await jump_server.wait_closed()
         await target_server.wait_closed()
+
+
+async def _multi_key_server(*keys: Any) -> Any:
+    return await asyncssh.listen(
+        "127.0.0.1", 0, server_host_keys=list(keys), server_factory=_Server
+    )
+
+
+async def test_a_stored_key_of_another_type_is_recognised_not_taken_for_a_change(
+    tmp_path: Path,
+) -> None:
+    ed25519 = asyncssh.generate_private_key("ssh-ed25519")
+    ecdsa = asyncssh.generate_private_key("ecdsa-sha2-nistp256")
+    server = await _multi_key_server(ed25519, ecdsa)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        # Store the key the server does NOT present by default, as when it was
+        # enrolled by another client or another AsyncSSH version.
+        default = await probe_host_key("127.0.0.1", port, 3)
+        other = ecdsa if default.key.get_algorithm() == "ssh-ed25519" else ed25519
+        known = tmp_path / "known_hosts"
+        known.write_text(
+            f"[127.0.0.1]:{port} {other.export_public_key().decode()}", encoding="utf-8"
+        )
+        asked: list[Any] = []
+
+        async def confirm(probe: Any) -> bool:
+            asked.append(probe)
+            return True
+
+        probe = await probe_host_key("127.0.0.1", port, 3, known_hosts=str(known))
+        accepted = await enroll_unknown_host_keys(
+            host="127.0.0.1", port=port, known_hosts=str(known), timeout=3, confirm=confirm
+        )
+
+        assert probe.key.get_algorithm() == other.get_algorithm()
+        assert host_key_state(probe, str(known)) == "trusted"
+        assert accepted is True and asked == []  # already trusted: nothing to confirm
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_a_server_without_the_stored_key_type_is_a_changed_key(tmp_path: Path) -> None:
+    server = await _multi_key_server(asyncssh.generate_private_key("ssh-ed25519"))
+    port = server.sockets[0].getsockname()[1]
+    stored = asyncssh.generate_private_key("ecdsa-sha2-nistp256").export_public_key().decode()
+    known = tmp_path / "known_hosts"
+    known.write_text(f"[127.0.0.1]:{port} {stored}", encoding="utf-8")
+    before = known.read_text(encoding="utf-8")
+
+    async def confirm(_probe: Any) -> bool:
+        raise AssertionError("a changed key must not be offered")
+
+    try:
+        with pytest.raises(HostKeyValidationError, match="does not match known_hosts"):
+            await enroll_unknown_host_keys(
+                host="127.0.0.1", port=port, known_hosts=str(known), timeout=3, confirm=confirm
+            )
+        assert known.read_text(encoding="utf-8") == before
+    finally:
+        server.close()
+        await server.wait_closed()
