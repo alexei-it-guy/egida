@@ -1,17 +1,21 @@
-"""A stateful fake Linux host for apply-mode tests: files, modes and kernel parameters.
+"""A stateful fake Linux host for apply-mode tests: files, modes, kernel parameters and
+services.
 
 It understands the discovery commands, the read commands fix handlers use and every
 apply operation, and changes its state the way the real programs would.
 """
 
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult, Executor
 from egida.privileges.sudo import NONINTERACTIVE_PREFIX, PASSWORD_PREFIX
 from tests.fakes import DEBIAN_OS_RELEASE
 
-TOOLS = "/usr/bin:\ncat\ngetent\nid\nstat\nsudo\nsysctl\nsystemctl\ntest\nuname\n/usr/sbin:\nsshd\n"
+TOOLS = (
+    "/usr/bin:\ncat\ngetent\nid\nstat\nsudo\nsysctl\nsystemctl\ntest\nuname\n"
+    "/usr/sbin:\nsshd\n/sbin:\nrc-service\nrc-update\n"
+)
 SSHD_CONFIG = "/etc/ssh/sshd_config"
 SSHD_DEFAULTS = {
     "permitrootlogin": "prohibit-password",
@@ -45,6 +49,19 @@ class File:
     mode: str = "644"
 
 
+@dataclass
+class Unit:
+    """A systemd unit (``enabled`` is its is-enabled state) or an OpenRC service."""
+
+    enabled: str = "enabled"
+    active: bool = True
+    runlevels: list[str] = field(default_factory=lambda: ["default"])
+
+
+def _unit_name(unit: str) -> str:
+    return unit if "." in unit else f"{unit}.service"
+
+
 def _mode(value: str) -> str:
     return format(int(value, 8), "o")
 
@@ -73,6 +90,7 @@ class FakeLinux(Executor):
         frozen_sysctl: tuple[str, ...] = (),
         init: str = "systemd",
         ssh_unit: str = "ssh",
+        units: dict[str, Unit] | None = None,
     ) -> None:
         self.files = dict(files or {})
         self.sysctl = dict(sysctl or {})
@@ -87,6 +105,8 @@ class FakeLinux(Executor):
         self.stdins: dict[str, str] = {}
         self.init = init
         self.ssh_unit = ssh_unit
+        #: systemd units by full name (``cups.service``), or OpenRC services by name.
+        self.units = dict(units or {})
         self.reloads = 0
         #: Simulate a watchdog whose timer expires just before EGIDA confirms.
         self.fire_before_confirm = False
@@ -164,7 +184,51 @@ class FakeLinux(Executor):
             case ["systemctl", "is-active", unit]:
                 if self.init == "systemd" and unit == self.ssh_unit:
                     return _ok("active\n")
+                found = self.units.get(_unit_name(unit)) if self.init == "systemd" else None
+                if found is not None and found.active:
+                    return _ok("active\n")
                 return ExecutionResult(command="", stdout="inactive\n", return_code=3)
+            case ["systemctl", "is-enabled", unit] if self.init == "systemd":
+                if (found := self.units.get(_unit_name(unit))) is None:
+                    return _error(f"Failed to get unit file state for {unit}: No such file")
+                code = 0 if found.enabled in {"enabled", "static"} else 1
+                return ExecutionResult(command="", stdout=found.enabled + "\n", return_code=code)
+            case ["systemctl", "stop" | "start" | "disable" | "enable" as verb, unit]:
+                if self.init != "systemd" or (found := self.units.get(unit)) is None:
+                    return _error(f"Failed to {verb} {unit}: Unit {unit} not loaded.", 5)
+                if verb in {"stop", "start"}:
+                    socket = self.units.get(unit.removesuffix(".service") + ".socket")
+                    # A live socket starts its service again on the next connection.
+                    found.active = verb == "start" or (socket is not None and socket.active)
+                elif found.enabled in {"enabled", "disabled"}:
+                    found.enabled = "enabled" if verb == "enable" else "disabled"
+                return _ok()
+            case ["rc-update", "show"] if self.init == "openrc":
+                lines = [
+                    f"{name:>20} | {' '.join(unit.runlevels)}"
+                    for name, unit in sorted(self.units.items())
+                    if unit.runlevels
+                ]
+                return _ok("".join(line + "\n" for line in lines))
+            case ["rc-update", "del" | "add" as verb, name, runlevel] if self.init == "openrc":
+                if (found := self.units.get(name)) is None:
+                    return _error(f" * rc-update: service `{name}' does not exist")
+                if verb == "add" and runlevel not in found.runlevels:
+                    found.runlevels.append(runlevel)
+                elif verb == "del" and runlevel in found.runlevels:
+                    found.runlevels.remove(runlevel)
+                return _ok()
+            case ["rc-service", name, "status" | "stop" | "start" as verb] if (
+                self.init == "openrc" and name != "sshd"
+            ):
+                if (found := self.units.get(name)) is None:
+                    return _error(f" * rc-service: service `{name}' does not exist")
+                if verb == "status":
+                    if found.active:
+                        return _ok(" * status: started\n")
+                    return ExecutionResult(command="", stdout=" * status: stopped\n", return_code=3)
+                found.active = verb == "start"
+                return _ok()
             case ["rc-service", "sshd", "status"]:
                 return _ok(" * status: started\n") if self.init == "openrc" else _error("", 1)
             case ["systemctl", "reload", unit] if unit == self.ssh_unit:

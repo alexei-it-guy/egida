@@ -36,6 +36,8 @@ REVERSIBLE = [
     "filesystem.crontab-permissions",
     "ssh.max-auth-tries",
     "ssh.x11-forwarding-disabled",
+    "services.avahi-disabled",
+    "services.cups-disabled",
 ]
 SSH_RULES = ["ssh.max-auth-tries", "ssh.x11-forwarding-disabled"]
 LIVE = {ChangeStatus.APPLIED, ChangeStatus.UNDO_FAILED}
@@ -72,6 +74,17 @@ async def snapshot(lab: LabTarget, executor: Executor) -> dict[str, str | None]:
             state[f"{path} mode"] = mode.stdout.strip() if mode.return_code == 0 else None
         for key in KERNEL:
             state[key] = (await ctx.read(f"sysctl -n {key}")).stdout.strip()
+        if ctx.facts.init_system == "openrc":
+            state["rc-update"] = (await ctx.read("rc-update show")).stdout
+        for service in ops.SERVICES.values():
+            if ctx.facts.init_system == "openrc":
+                status = await ctx.read(f"rc-service {service.openrc} status")
+                state[service.openrc] = status.stdout.strip()
+                continue
+            for unit in service.systemd:
+                enabled = await ctx.read(f"systemctl is-enabled {unit}")
+                active = await ctx.read(f"systemctl is-active {unit}")
+                state[unit] = f"{enabled.stdout.strip()} {active.stdout.strip()}"
         return state
     finally:
         manager.close()

@@ -94,11 +94,12 @@ container hosts and VPN gateways need forwarding.
 ## Fix metadata
 
 `fix` names a typed handler and its parameters. `file_permissions`, `sysctl`,
-`login_defs` and `sshd_option` (through the anti-lockout flow) are implemented (see `docs/architecture.md`, Apply mode); the others are
+`login_defs`, `service_state` and `sshd_option` (through the anti-lockout flow) are implemented (see `docs/architecture.md`, Apply mode); the others are
 listed as unsupported in the plan until their handler exists. Types in use:
 `file_permissions` (path, mode), `sysctl` (key, value, persisted in `/etc/sysctl.d`),
 `sshd_option` (option, value, written to `sshd_config`, always with `affects_ssh`),
-`login_defs` (key, value in `/etc/login.defs`), `service_state` (unit, state) and
+`login_defs` (key, value in `/etc/login.defs`), `service_state` (unit, a name from
+`operations.SERVICES`; state, only `disabled`) and
 `mount_options` (path, options to add in `/etc/fstab`).
 
 "Any of these daemons" rules (time sync, persistent logs, dnf-automatic) chain one

@@ -192,6 +192,9 @@ async def _apply_guarded(
 def check_undo_steps(run: ApplyRun) -> None:
     """Refuse a manifest whose undo steps are not allowed or point at another run."""
     for change in run.applied:
+        # Only a service_state change may start or enable anything, and only its own units.
+        service = ops.SERVICES.get(change.target) if change.fix_type == "service_state" else None
+        units = {*service.systemd, service.openrc} if service else set()
         for step in change.undo:
             if not ops.is_allowed(step.command):
                 raise ValueError(f"manifest step is not an allowed operation: {step.command}")
@@ -203,6 +206,9 @@ def check_undo_steps(run: ApplyRun) -> None:
                 raise ValueError(f"manifest step changes another file: {step.command}")
             if ops.BACKUP_ROOT in step.command and run.backup_dir + "/" not in step.command:
                 raise ValueError(f"manifest step uses another run's backup: {step.command}")
+            unit = ops.service_unit(step.command)
+            if unit is not None and unit not in units:
+                raise ValueError(f"manifest step changes another service: {step.command}")
 
 
 async def undo_run(run: ApplyRun, ctx: FixContext) -> ApplyRun:

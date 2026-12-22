@@ -14,6 +14,7 @@ backups live in a per-run directory under :data:`BACKUP_ROOT`.
 import re
 import shlex
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from egida.rules.whitelist import SYSCTL_KEY, CommandSpec, safe_path, split
 
@@ -24,6 +25,27 @@ LOGIN_DEFS = "/etc/login.defs"
 SSHD_CONFIG = "/etc/ssh/sshd_config"
 MANAGED_FILES = frozenset({LOGIN_DEFS, SYSCTL_FILE, SSHD_CONFIG})
 STAGING_SUFFIX = ".egida-new"
+
+
+@dataclass(frozen=True)
+class Service:
+    """A daemon a ``service_state`` fix may stop and disable, and its names per init."""
+
+    #: systemd units in stop order: sockets and paths first, so nothing restarts it.
+    systemd: tuple[str, ...]
+    openrc: str
+
+
+#: The only services apply mode may stop. Each is a daemon servers rarely need; sshd,
+#: networking, logging and login services are never listed, so they can never be stopped.
+SERVICES: dict[str, Service] = {
+    "avahi-daemon": Service(("avahi-daemon.socket", "avahi-daemon.service"), "avahi-daemon"),
+    "cups": Service(("cups.socket", "cups.path", "cups.service"), "cupsd"),
+    "rpcbind": Service(("rpcbind.socket", "rpcbind.service"), "rpcbind"),
+}
+_SYSTEMD_UNITS = frozenset(unit for service in SERVICES.values() for unit in service.systemd)
+_OPENRC_SERVICES = frozenset(service.openrc for service in SERVICES.values())
+_RUNLEVEL = re.compile(r"[a-z][a-z0-9_-]*")
 
 RUN_ID = r"[0-9]{8}T[0-9]{6}Z"
 _BACKUP_DIR = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}")
@@ -88,6 +110,9 @@ PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
     "mode": _full(_MODE),
     "chmod_target": _chmod_target,
     "sysctl_assignment": _sysctl_assignment,
+    "service_unit": lambda value: value in _SYSTEMD_UNITS,
+    "openrc_service": lambda value: value in _OPENRC_SERVICES,
+    "runlevel": _full(_RUNLEVEL),
 }
 
 OPERATIONS: tuple[CommandSpec, ...] = (
@@ -118,11 +143,22 @@ OPERATIONS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec("systemctl reload {ssh_unit}", "reload sshd; open sessions stay"),
     CommandSpec("rc-service sshd reload", "reload sshd on OpenRC"),
+    # service_state: stop and disable a listed service, and the reverse for undo.
+    CommandSpec("systemctl stop {service_unit}", "stop a listed unit"),
+    CommandSpec("systemctl disable {service_unit}", "disable a listed unit"),
+    CommandSpec("systemctl start {service_unit}", "start a listed unit again (undo)"),
+    CommandSpec("systemctl enable {service_unit}", "enable a listed unit again (undo)"),
+    CommandSpec("rc-service {openrc_service} stop", "stop a listed OpenRC service"),
+    CommandSpec("rc-service {openrc_service} start", "start a listed OpenRC service (undo)"),
+    CommandSpec("rc-update del {openrc_service} {runlevel}", "remove it from a runlevel"),
+    CommandSpec("rc-update add {openrc_service} {runlevel}", "add it back (undo)"),
 )
 
 #: Operations a recorded undo may contain; anything that arms, confirms or writes content
 #: from stdin is reserved to a live, guarded apply.
-UNDO_PROGRAMS = frozenset({"cp", "mv", "rm", "chmod", "sysctl", "systemctl", "rc-service"})
+UNDO_PROGRAMS = frozenset(
+    {"cp", "mv", "rm", "chmod", "sysctl", "systemctl", "rc-service", "rc-update"}
+)
 
 
 def match(command: str) -> CommandSpec | None:
@@ -137,6 +173,19 @@ def match(command: str) -> CommandSpec | None:
 
 def is_allowed(command: str) -> bool:
     return match(command) is not None
+
+
+def service_unit(command: str) -> str | None:
+    """The unit or OpenRC service a start/stop/enable/disable operation acts on."""
+    argv = command.split()
+    match argv:
+        case ["systemctl", "stop" | "disable" | "start" | "enable", unit]:
+            return unit
+        case ["rc-service", name, "stop" | "start"]:
+            return name
+        case ["rc-update", "del" | "add", name, _runlevel]:
+            return name
+    return None
 
 
 def operation(*argv: str) -> str:

@@ -41,8 +41,10 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   watchdog, reload, new-connection test, guarded undo).
 - Done: lab suite (`tests/system`) passing on Alpine 3.24 in an unprivileged LXC
   container (OpenRC): strict audit, apply/undo, refused new connection, real watchdog.
-- Next: the same suite on a systemd host (Fedora/Debian) and a full VM, then
-  `service_state` and `mount_options`, TUI wiring.
+- Done: `service_state` handler (systemd and OpenRC; stop and disable a listed service,
+  undo only what changed).
+- Next: the lab suite on a systemd host (Fedora/Debian) and a full VM, then
+  `mount_options`, TUI wiring.
 
 ## Phase 4 — TUI and release
 
