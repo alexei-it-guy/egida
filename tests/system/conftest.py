@@ -12,7 +12,7 @@ it found it and checks that it did. The host key must already be trusted in EGID
 
 import os
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -51,8 +51,9 @@ def _settings() -> dict[str, str]:
 class LabTarget:
     name: str
     target: AuditTarget
-    password: str | None
-    changes_allowed: bool
+    #: Out of the repr: pytest prints fixtures in tracebacks.
+    password: str | None = field(repr=False)
+    changes_allowed: bool = False
 
     @property
     def auth(self) -> str:

@@ -154,7 +154,7 @@ templates with typed placeholders:
 | `login_defs` | `/etc/login.defs` | restore the backup |
 | `sshd_option` | EGIDA's block at the top of `/etc/ssh/sshd_config`, guarded (below) | restore the backup and reload, guarded |
 | `mount_options` | `mount -o remount,<flags>` now, then the options field of the path's `/etc/fstab` entry | restore the backup, remount with the opposite of the flags it added |
-| `service_state` | `systemctl disable`/`stop` per unit, sockets and paths before the service; OpenRC `rc-update del` per runlevel and `rc-service stop` | enable and start only the units it changed, re-add the runlevels |
+| `service_state` | one `systemctl disable` and one `systemctl stop` with all the service's units (sockets, paths and the service in one transaction); OpenRC `rc-update del` per runlevel and `rc-service stop` | enable and start only the units it changed, re-add the runlevels |
 
 Files are rewritten through a staging copy (`cp -a` keeps owner, mode and SELinux
 context, `tee` fills it from stdin, `mv -f` replaces the target), and backed up first into

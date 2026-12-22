@@ -55,6 +55,8 @@ def change(params: dict[str, object]) -> PlannedChange:
     "command",
     [
         "systemctl stop cups.socket",
+        "systemctl stop cups.socket cups.path cups.service",
+        "systemctl disable avahi-daemon.socket avahi-daemon.service",
         "systemctl disable cups.path",
         "systemctl start avahi-daemon.service",
         "systemctl enable rpcbind.socket",
@@ -76,6 +78,8 @@ def test_service_operations_accept_listed_services(command: str) -> None:
         "systemctl disable ssh.socket",
         "systemctl stop systemd-networkd.service",
         "systemctl stop cups",
+        "systemctl stop cups.socket ssh.service",
+        "systemctl stop cups.socket cups.path cups.service rpcbind.socket",
         "systemctl mask cups.service",
         "systemctl disable --now cups.service",
         "systemctl stop cups.service;reboot",
@@ -128,14 +132,21 @@ async def test_plan_shows_each_unit_without_writing() -> None:
     assert all(unit.active for unit in host.units.values())
 
 
-async def test_apply_stops_sockets_first_then_undo_restores(tmp_path: Path) -> None:
+async def test_apply_stops_all_units_in_one_transaction_then_undo_restores(
+    tmp_path: Path,
+) -> None:
     host = cups_host()
     recorder = RunRecorder(tmp_path)
     session = await remediate(host, [CUPS], host="web01", apply=True, recorder=recorder.record)
     assert session.run is not None
     (applied,) = session.run.changes
-    # The fake restarts cups.service while cups.socket lives: the order is what passes.
+    # The fake cancels a socket stopped on its own while its service runs (as Debian does
+    # with avahi) and restarts a service whose socket lives: only one transaction passes.
     assert applied.status == ChangeStatus.APPLIED, applied.error
+    stops = [command for command in host.commands if "systemctl stop" in command]
+    assert [command.split("systemctl ", 1)[1] for command in stops] == [
+        "stop cups.socket cups.path cups.service"
+    ]
     assert applied.verification == "PASS"
     assert {(unit.enabled, unit.active) for unit in host.units.values()} == {("disabled", False)}
     undone = await undo(host, load_manifest(tmp_path / "manifest.json"))
@@ -162,6 +173,12 @@ async def test_undo_restores_only_what_the_fix_changed(tmp_path: Path) -> None:
     assert (socket.enabled, socket.active) == ("disabled", False)
 
 
+def test_the_fake_cancels_a_socket_stopped_alone_like_debian() -> None:
+    host = FakeLinux(units={"avahi-daemon.socket": Unit(), "avahi-daemon.service": Unit()})
+    result = host._systemctl("stop", ["avahi-daemon.socket"])
+    assert result.return_code != 0 and "canceled" in result.stderr
+
+
 async def test_static_units_are_stopped_but_not_disabled() -> None:
     host = FakeLinux(units={"cups.service": Unit(enabled="static")})
     session = await remediate(host, [CUPS], host="web01", apply=True)
@@ -184,7 +201,7 @@ async def test_missing_service_is_blocked() -> None:
 
 async def test_a_failed_stop_is_undone() -> None:
     host = cups_host()
-    host.failing = ("systemctl stop cups.service",)
+    host.failing = ("systemctl stop",)
     session = await remediate(host, [CUPS], host="web01", apply=True)
     assert session.run is not None
     (applied,) = session.run.changes
@@ -202,6 +219,10 @@ async def test_undo_manifest_may_only_touch_its_own_service(tmp_path: Path) -> N
     other.applied[0].undo[0].command = "systemctl start rpcbind.socket"
     with pytest.raises(ValueError, match="another service"):
         check_undo_steps(other)
+    mixed = run.model_copy(deep=True)
+    mixed.applied[0].undo[0].command = "systemctl start cups.socket rpcbind.socket"
+    with pytest.raises(ValueError, match="another service"):
+        check_undo_steps(mixed)
     retargeted = run.model_copy(deep=True)
     retargeted.applied[0].fix_type = "file_permissions"
     with pytest.raises(ValueError, match="another service"):

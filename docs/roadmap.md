@@ -49,10 +49,12 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   apply/undo of `sysctl`, `login_defs` and `sshd_option` (every reversible fix had to
   apply), `systemd-run` watchdog, `ssh` unit reload, refused new connection, real
   watchdog restore (2026-12-22).
-- Next: run `service_state` and `mount_options` on a real host (the Debian VM already
-  complied: no avahi or cups running, `/tmp` and `/dev/shm` already nosuid,nodev), the
-  suite on the RHEL family (Fedora, `sshd` unit, SELinux) and the TUI apply flow against
-  a lab host.
+- Done: `service_state` on the same VM with avahi and cups installed. The first run
+  found that systemd cancels stopping `avahi-daemon.socket` on its own while the service
+  runs; a service's units are now stopped and disabled in one `systemctl` transaction.
+- Next: run `mount_options` on a real host (Debian 13 already mounts `/tmp` and
+  `/dev/shm` nosuid,nodev), the suite on the RHEL family (Fedora, `sshd` unit, SELinux)
+  and the TUI apply flow against a lab host.
 
 ## Phase 4 — TUI and release
 
