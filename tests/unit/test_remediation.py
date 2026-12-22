@@ -423,3 +423,16 @@ def test_a_fix_can_never_set_setuid_bits() -> None:
     )
     with pytest.raises(FixError, match="setuid"):
         HANDLERS["file_permissions"]._params(change)  # type: ignore[attr-defined]
+
+
+async def test_read_only_kernel_parameters_fail_cleanly() -> None:
+    # Unprivileged containers: /proc/sys belongs to the host and refuses writes.
+    host = debian_host(failing=("sysctl -w kernel.kptr_restrict",))
+    session = await remediate(host, [CATALOGUE["kernel.kptr-restricted"]], host="web01", apply=True)
+    assert session.run is not None
+    (change,) = session.run.changes
+    assert change.status == ChangeStatus.FAILED
+    assert ops.SYSCTL_FILE not in host.files
+    assert not any(path.endswith(ops.STAGING_SUFFIX) for path in host.files)
+    assert host.sysctl["kernel.kptr_restrict"] == "0"
+    assert not any(command.endswith("kernel.kptr_restrict=0") for command in host.commands)

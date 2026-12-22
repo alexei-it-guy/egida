@@ -39,8 +39,10 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   `file_permissions`, `sysctl`, `login_defs`; verify-or-undo per change; run record.
 - Done: anti-lockout flow and the `sshd_option` handler (`sshd -t`, server-side
   watchdog, reload, new-connection test, guarded undo).
-- Next: VM system tests (Debian, Rocky, Alpine), `service_state` and `mount_options`,
-  TUI wiring.
+- Done: lab suite (`tests/system`) passing on Alpine 3.24 in an unprivileged LXC
+  container (OpenRC): strict audit, apply/undo, refused new connection, real watchdog.
+- Next: the same suite on a systemd host (Fedora/Debian) and a full VM, then
+  `service_state` and `mount_options`, TUI wiring.
 
 ## Phase 4 — TUI and release
 

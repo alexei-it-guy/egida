@@ -37,3 +37,6 @@ With `EGIDA_LAB_CHANGES=1` the tests apply reversible fixes and undo them, roll 
 SSH change after a refused new connection, and let a 30 s watchdog restore `sshd_config`
 on its own. Each snapshots the files and kernel values it may touch and asserts the host
 ends as it began. Use disposable VMs with a snapshot anyway, and keep a console open.
+Runs leave their record in `/var/backups/egida/<run id>/` on the host; delete old ones by
+hand when no longer needed. In unprivileged containers kernel fixes end `failed` (the host
+owns `/proc/sys`); the suite accepts that, never `undo-failed` or `rolled-back`.

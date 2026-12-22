@@ -563,3 +563,32 @@ async def test_mount_options_fall_back_to_proc_mounts_without_findmnt() -> None:
     assert statuses["filesystem.tmp-noexec"] == ResultStatus.PASS
     assert statuses["filesystem.dev-shm-nosuid-nodev"] == ResultStatus.PASS
     assert statuses["filesystem.dev-shm-noexec"] == ResultStatus.FAIL
+
+
+async def test_no_firewall_tool_at_all_needs_a_human_not_an_error() -> None:
+    # An unprivileged Alpine LXC container: neither nft nor iptables is installed.
+    tools = "/bin:\ncat\nfind\nnetstat\nstat\ntest\n/sbin:\napk\nrc-service\nsysctl\n"
+    statuses = await _audit(ALPINE, tools, {})
+    assert statuses["network.firewall-active"] == ResultStatus.MANUAL
+
+
+async def test_a_scan_that_cannot_read_everything_is_manual() -> None:
+    denied = ExecutionResult(
+        command="",
+        stdout="/srv/shared/upload.sh\n",
+        stderr="find: /lost+found: Permission denied\n",
+        return_code=1,
+    )
+    host = FakeHost(
+        {**COMMON, "find / -xdev -type f -perm -0002": denied},
+        uid=0,
+        os_release=DEBIAN,
+        tools=DEBIAN_TOOLS,
+    )  # type: ignore[arg-type]
+    report = await run_audit(
+        TARGET, RULES, host, privilege_mode=PrivilegeMode.SUDO_ON_DEMAND, authorize=True
+    )
+    result = next(r for r in report.results if r.rule_id == "filesystem.world-writable-files")
+    assert result.status == ResultStatus.MANUAL
+    assert "/srv/shared/upload.sh" in result.evidence
+    assert "/lost+found: Permission denied" in (result.limitation or "")

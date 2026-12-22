@@ -118,6 +118,10 @@ sudoers allowlist printed by `egida privileges sudoers`.
    (newest first, run on the server as root) and `backups/` with the original content of
    rewritten files.
 
+A step counts as a change only once it succeeds: every mutating operation is atomic, so a
+failed one needs no undo. `sysctl` sets the kernel value before writing its file, so a
+read-only `/proc/sys` (unprivileged containers) fails cleanly with nothing to undo.
+
 `egida apply undo USER@HOST manifest.json` runs the recorded undo steps newest first, after
 checking the host key matches and every step is an allowed undo operation on its own file
 and run (`check_undo_steps`).
@@ -151,7 +155,8 @@ new-connection test (`Login.reconnect`) it is blocked at plan time.
 2. Write the watchdog (`NN-watchdog.sh` in the run's backup directory, generated from a
    fixed template and validated operations) and start it outside the SSH session:
    `systemd-run --unit egida-watchdog-<run>-NN --collect` or OpenRC's
-   `start-stop-daemon --background`. After `--rollback-seconds` (default 120, 30–900) it
+   `start-stop-daemon --background` with its own pidfile (without one it matches any
+   running `/bin/sh` and refuses to start). After `--rollback-seconds` (default 120, 30–900) it
    restores the backup and reloads sshd unless `NN-confirmed` exists.
 3. Activate (`mv -f`) and reload sshd (`ssh` or `sshd` unit, or `rc-service sshd reload`);
    open sessions survive a reload.

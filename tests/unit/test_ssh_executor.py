@@ -341,6 +341,9 @@ async def test_real_server_runs_commands_and_reports_fingerprint(ssh_server: Any
         assert piped.stdout == "got 4 bytes\n"
         empty = await executor.run("read-stdin")
         assert empty.stdout == "got 0 bytes\n"
+        # Empty content (an apply-mode marker file) must not wait for EOF until timeout.
+        blank = await executor.run("read-stdin", stdin="", timeout=3)
+        assert (blank.timed_out, blank.stdout) == (False, "got 0 bytes\n")
         assert (await executor.run("nope")).unavailable is True
     finally:
         await executor.close()

@@ -182,6 +182,9 @@ class FakeLinux(Executor):
                 "start-stop-daemon",
                 "--start",
                 "--background",
+                "--make-pidfile",
+                "--pidfile",
+                pidfile,
                 "--exec",
                 "/bin/sh",
                 "--",
@@ -189,6 +192,9 @@ class FakeLinux(Executor):
             ]:
                 if self.init != "openrc" or script not in self.files:
                     return _error("start-stop-daemon: failed")
+                if pidfile in self.files:
+                    return _error(" * start-stop-daemon: /bin/sh is already running")
+                self.files[pidfile] = File("4242\n")
                 self.watchdogs.append(script)
                 return _ok()
             case ["cat", "--", "/etc/os-release"]:

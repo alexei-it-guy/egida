@@ -31,6 +31,7 @@ _BACKUP_FILE = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-[A-Za-
 #: Anti-lockout watchdog script and its confirmation marker, per change (and per undo).
 _WATCHDOG = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?watchdog\.sh")
 _MARKER = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?confirmed")
+_WATCHDOG_PID = re.compile(rf"{re.escape(BACKUP_ROOT)}/{RUN_ID}/[0-9]{{2}}-(undo-)?watchdog\.pid")
 _WATCHDOG_UNIT = re.compile(rf"egida-watchdog-{RUN_ID}-[0-9]{{2}}(-undo)?")
 #: No setuid or setgid bits, ever: a mode can at most keep the sticky bit.
 _MODE = re.compile(r"[01]?[0-7]{3}")
@@ -44,7 +45,8 @@ ONE_WAY_SYSCTL = frozenset(
 def _backup_file(value: str) -> bool:
     if _BACKUP_FILE.fullmatch(value) is None:
         return False
-    return _WATCHDOG.fullmatch(value) is None and _MARKER.fullmatch(value) is None
+    reserved = (_WATCHDOG, _MARKER, _WATCHDOG_PID)
+    return not any(pattern.fullmatch(value) for pattern in reserved)
 
 
 def _managed(value: str) -> bool:
@@ -76,6 +78,7 @@ PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
     "backup_file": _backup_file,
     "watchdog_file": _full(_WATCHDOG),
     "marker_file": _full(_MARKER),
+    "watchdog_pid": _full(_WATCHDOG_PID),
     "watchdog_unit": _full(_WATCHDOG_UNIT),
     "ssh_unit": lambda value: value in {"ssh", "sshd"},
     "sshd_staging": lambda value: value == SSHD_CONFIG + STAGING_SUFFIX,
@@ -107,8 +110,10 @@ OPERATIONS: tuple[CommandSpec, ...] = (
         "systemd-run --unit {watchdog_unit} --collect -- /bin/sh {watchdog_file}",
         "start the watchdog outside the SSH session (systemd)",
     ),
+    # Its own pidfile: without one, start-stop-daemon matches any running /bin/sh.
     CommandSpec(
-        "start-stop-daemon --start --background --exec /bin/sh -- {watchdog_file}",
+        "start-stop-daemon --start --background --make-pidfile --pidfile {watchdog_pid} "
+        "--exec /bin/sh -- {watchdog_file}",
         "start the watchdog outside the SSH session (OpenRC)",
     ),
     CommandSpec("systemctl reload {ssh_unit}", "reload sshd; open sessions stay"),

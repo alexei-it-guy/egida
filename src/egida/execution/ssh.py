@@ -423,7 +423,9 @@ class SSHExecutor(Executor):
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
         try:
-            if stdin is None:
+            # asyncssh sends neither data nor EOF for input="", so a reader such as
+            # ``tee`` would wait until the timeout: empty input is end-of-file at once.
+            if not stdin:
                 completed = await self.connection.run(
                     command, check=False, timeout=timeout, stdin=asyncssh.DEVNULL
                 )

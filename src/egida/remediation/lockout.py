@@ -64,6 +64,7 @@ class Watchdog:
     script: str
     marker: str
     unit: str
+    pidfile: str
 
 
 def watchdog_names(run_id: str, backup_dir: str, index: int, *, undo: bool = False) -> Watchdog:
@@ -71,6 +72,7 @@ def watchdog_names(run_id: str, backup_dir: str, index: int, *, undo: bool = Fal
     return Watchdog(
         script=f"{backup_dir}/{index:02d}-{suffix}watchdog.sh",
         marker=f"{backup_dir}/{index:02d}-{suffix}confirmed",
+        pidfile=f"{backup_dir}/{index:02d}-{suffix}watchdog.pid",
         unit=f"egida-watchdog-{run_id}-{index:02d}" + ("-undo" if undo else ""),
     )
 
@@ -99,8 +101,12 @@ def reload_step(ctx: "FixContext", unit: str) -> Step:
 
 def start_step(ctx: "FixContext", watchdog: Watchdog) -> Step:
     if ctx.facts.init_system == "openrc":
-        argv = ("start-stop-daemon", "--start", "--background", "--exec", "/bin/sh")
-        return Step(command=ops.operation(*argv, "--", watchdog.script))
+        argv = ("start-stop-daemon", "--start", "--background", "--make-pidfile")
+        return Step(
+            command=ops.operation(
+                *argv, "--pidfile", watchdog.pidfile, "--exec", "/bin/sh", "--", watchdog.script
+            )
+        )
     return Step(
         command=ops.operation(
             "systemd-run", "--unit", watchdog.unit, "--collect", "--", "/bin/sh", watchdog.script

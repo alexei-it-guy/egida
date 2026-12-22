@@ -108,7 +108,8 @@ def test_options_go_in_a_managed_block_at_the_top() -> None:
         f"tee -- /var/backups/egida/{RUN}/01-undo-confirmed",
         f"systemd-run --unit egida-watchdog-{RUN}-01 --collect -- /bin/sh "
         f"/var/backups/egida/{RUN}/01-watchdog.sh",
-        f"start-stop-daemon --start --background --exec /bin/sh -- "
+        f"start-stop-daemon --start --background --make-pidfile --pidfile "
+        f"/var/backups/egida/{RUN}/02-undo-watchdog.pid --exec /bin/sh -- "
         f"/var/backups/egida/{RUN}/02-undo-watchdog.sh",
         "systemctl reload ssh",
         "systemctl reload sshd",
@@ -131,6 +132,8 @@ def test_anti_lockout_operations_are_allowed(command: str) -> None:
         f"systemd-run --unit egida-watchdog-{RUN}-01 -- /bin/bash "
         f"/var/backups/egida/{RUN}/01-watchdog.sh",
         "start-stop-daemon --start --background --exec /bin/sh -- /tmp/x.sh",
+        f"start-stop-daemon --start --background --make-pidfile --pidfile /run/sshd.pid "
+        f"--exec /bin/sh -- /var/backups/egida/{RUN}/01-watchdog.sh",
         "systemctl restart ssh",
         "systemctl reload nginx",
         "systemctl stop ssh",
@@ -305,7 +308,7 @@ async def test_openrc_hosts_use_start_stop_daemon_and_rc_service() -> None:
     host = server(init="openrc")
     session = await apply(host, [MAX_AUTH])
     assert statuses(session) == [ChangeStatus.APPLIED]
-    assert any("start-stop-daemon --start --background" in c for c in host.commands)
+    assert any("--make-pidfile --pidfile" in c for c in host.commands)
     assert any(c.endswith("rc-service sshd reload") for c in host.commands)
 
 
@@ -377,3 +380,11 @@ async def test_manifests_cannot_arm_watchdogs_or_write_content(tmp_path: Path) -
         tampered.applied[0].undo[0].command = command
         with pytest.raises(ValueError, match="not an undo operation"):
             check_undo_steps(tampered)
+
+
+async def test_openrc_watchdogs_of_successive_changes_do_not_collide() -> None:
+    host = server(init="openrc")
+    session = await apply(host, [MAX_AUTH, X11])
+    assert statuses(session) == [ChangeStatus.APPLIED, ChangeStatus.APPLIED]
+    assert session.run is not None
+    assert f"{session.run.backup_dir}/02-watchdog.pid" in host.files

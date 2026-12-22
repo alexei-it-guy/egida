@@ -20,6 +20,7 @@ rules:
           note: UFW not available; evaluated from the nftables ruleset
           fallback:
             command: iptables -S
+            if_missing: manual
             parse: lines
             expect: {operator: any_regex, value: ["^-P INPUT (DROP|REJECT)"]}
             note: evaluated from the iptables default INPUT policy
@@ -30,6 +31,7 @@ rules:
         expect: {operator: equals, value: running}
         fallback:
           command: nft list ruleset
+          if_missing: manual
           parse: raw
           expect: {operator: regex, value: "hook input"}
           note: firewalld not available; evaluated from the nftables ruleset
@@ -39,6 +41,7 @@ rules:
         expect: {operator: regex, value: "hook input"}
         fallback:
           command: iptables -S
+          if_missing: manual
           parse: lines
           expect: {operator: any_regex, value: ["^-P INPUT (DROP|REJECT)"]}
           note: evaluated from the iptables default INPUT policy

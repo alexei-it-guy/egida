@@ -255,22 +255,25 @@ class SysctlHandler:
         runtime = await self._runtime(ctx, key)
         before = await ctx.read_file(ops.SYSCTL_FILE)
         after = set_sysctl(before, key, value)
+        # The kernel first: where /proc/sys is read-only (containers) it fails before
+        # anything was written, so there is nothing to undo.
         set_now = Step(command=ops.operation("sysctl", "-w", f"{key}={value}"))
         restore_now = Step(command=ops.operation("sysctl", "-w", f"{key}={runtime}"))
         if before is not None:
             prepared = _rewrite(ctx, change, ops.SYSCTL_FILE, before, after)
-            prepared.steps.append(set_now)
+            prepared.steps.insert(2, set_now)  # after the backup, before staging
             prepared.undo.append(restore_now)
             return prepared
         staging = ops.SYSCTL_FILE + ops.STAGING_SUFFIX
         return Prepared(
             steps=[
+                set_now,
                 Step(command=ops.operation("tee", "--", staging), stdin=after),
                 Step(command=ops.operation("chmod", "0644", "--", staging)),
                 Step(command=ops.operation("mv", "-f", "--", staging, ops.SYSCTL_FILE)),
-                set_now,
             ],
             undo=[
+                Step(command=ops.operation("rm", "-f", "--", staging)),
                 Step(command=ops.operation("rm", "-f", "--", ops.SYSCTL_FILE)),
                 restore_now,
             ],

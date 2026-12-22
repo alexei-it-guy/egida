@@ -130,10 +130,12 @@ async def _apply_one(
     mutated = False
     error: str | None = None
     for step in prepared.steps:
-        mutated = mutated or step.mutates
         error = await run_step(ctx.executor, step)
         if error:
             break
+        # Every mutating operation is atomic (mv, chmod, sysctl -w, cp): a step that
+        # failed changed nothing, so only completed ones call for an undo.
+        mutated = mutated or step.mutates
     if error is None:
         verdict = await evaluate(rule, ctx.executor, level, ctx.facts)
         change.verification = verdict.status.value

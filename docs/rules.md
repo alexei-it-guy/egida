@@ -58,7 +58,8 @@ check:
 | `ok_exit_codes` | Exit codes whose output is meaningful; default `[0]` |
 | `not_applicable_exit_codes` | Exit codes meaning the control does not apply |
 | `fallback` | Next check when the program is missing or the exit code is not OK |
-| `if_missing` | `fallback` (default) or `not_applicable` |
+| `if_missing` | `fallback` (default), `not_applicable`, or `manual` (no alternative tool exists: a human must check, e.g. filtering upstream) |
+| `partial_exit_codes` | Exit codes of a command that ran but could not read everything: MANUAL with what was found, never PASS |
 | `init` | `systemd` or `openrc`; another known init system gives NOT_APPLICABLE |
 | `collect` | Evidence only; the result is MANUAL |
 | `timeout` | Seconds the command may run; default 10, at most 300 |

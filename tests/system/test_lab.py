@@ -39,6 +39,8 @@ REVERSIBLE = [
 ]
 SSH_RULES = ["ssh.max-auth-tries", "ssh.x11-forwarding-disabled"]
 LIVE = {ChangeStatus.APPLIED, ChangeStatus.UNDO_FAILED}
+DONE = {ChangeStatus.APPLIED}
+SAFE_OUTCOMES = {ChangeStatus.APPLIED, ChangeStatus.FAILED}
 FILES = [ops.SSHD_CONFIG, ops.LOGIN_DEFS, ops.SYSCTL_FILE, "/etc/crontab"]
 KERNEL = ["kernel.kptr_restrict", "kernel.dmesg_restrict", "net.ipv4.conf.all.accept_redirects"]
 
@@ -119,10 +121,13 @@ async def test_apply_then_undo_leaves_the_host_as_found(
         assert session.run is not None
         outcome = {c.rule_id: (c.status, c.error) for c in session.run.changes}
         try:
-            assert all(status == ChangeStatus.APPLIED for status, _ in outcome.values()), outcome
+            # FAILED means nothing changed (a read-only /proc/sys in a container, say).
+            assert {status for status, _ in outcome.values()} <= SAFE_OUTCOMES, outcome
+            applied = [rule_id for rule_id, (status, _) in outcome.items() if status in DONE]
+            assert applied, outcome
             again = await remediate(
                 executor,
-                [BY_ID[rule_id] for rule_id in ready],
+                [BY_ID[rule_id] for rule_id in applied],
                 host=lab.target.host,
                 prompt=True,
                 password_reader=lab.reader,
