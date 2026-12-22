@@ -17,7 +17,7 @@ from egida.core.orchestrator import run_audit
 from egida.execution.base import Executor
 from egida.remediation import operations as ops
 from egida.remediation.artifacts import RunRecorder, load_manifest
-from egida.remediation.lockout import Reconnect
+from egida.remediation.lockout import LockoutError, Reconnect, ssh_unit
 from egida.remediation.models import ChangeStatus
 from egida.remediation.session import Login, authorized_context, remediate, undo
 from egida.rules.catalogue import select_rules
@@ -41,6 +41,11 @@ SSH_RULES = ["ssh.max-auth-tries", "ssh.x11-forwarding-disabled"]
 LIVE = {ChangeStatus.APPLIED, ChangeStatus.UNDO_FAILED}
 DONE = {ChangeStatus.APPLIED}
 SAFE_OUTCOMES = {ChangeStatus.APPLIED, ChangeStatus.FAILED}
+#: ``systemd-detect-virt`` names of container managers: the host owns ``/proc/sys``.
+CONTAINERS = {
+    "docker", "lxc", "lxc-libvirt", "openvz", "podman", "pouch", "proot", "rkt",
+    "systemd-nspawn", "wsl",
+}  # fmt: skip
 FILES = [ops.SSHD_CONFIG, ops.LOGIN_DEFS, ops.SYSCTL_FILE, "/etc/crontab"]
 KERNEL = ["kernel.kptr_restrict", "kernel.dmesg_restrict", "net.ipv4.conf.all.accept_redirects"]
 
@@ -72,6 +77,16 @@ async def snapshot(lab: LabTarget, executor: Executor) -> dict[str, str | None]:
         manager.close()
 
 
+async def kernel_writable(lab: LabTarget, executor: Executor) -> bool:
+    """False only where kernel fixes may fail: a container, or virtualization unknown."""
+    ctx, manager, _level = await authorized_context(
+        executor, lab.target.host, True, lab.reader, Login()
+    )
+    manager.close()
+    virtualization = ctx.facts.virtualization
+    return virtualization is not None and virtualization not in CONTAINERS
+
+
 async def failing(lab: LabTarget, executor: Executor, rule_ids: list[str]) -> list[str]:
     session = await remediate(
         executor,
@@ -99,11 +114,28 @@ async def test_strict_audit_has_no_engine_errors(lab: LabTarget) -> None:
     assert report.distribution
 
 
+async def test_anti_lockout_finds_the_sshd_unit(lab: LabTarget) -> None:
+    """A known init system and an active sshd unit to reload (ssh on Debian, sshd on RHEL)."""
+    async with connected(lab) as executor:
+        ctx, manager, _level = await authorized_context(
+            executor, lab.target.host, True, lab.reader, Login()
+        )
+        try:
+            unit = await ssh_unit(ctx)
+        except LockoutError as exc:
+            pytest.fail(f"init system {ctx.facts.init_system}: {exc}")
+        finally:
+            manager.close()
+    assert ctx.facts.init_system in {"systemd", "openrc"}
+    assert unit in {"ssh", "sshd"}
+
+
 async def test_apply_then_undo_leaves_the_host_as_found(
     lab: LabTarget, changes: None, tmp_path: Path
 ) -> None:
     async with connected(lab) as executor:
         before = await snapshot(lab, executor)
+        strict = await kernel_writable(lab, executor)
         ready = await failing(lab, executor, REVERSIBLE)
         if not ready:
             pytest.skip("every reversible rule already passes on this host")
@@ -121,8 +153,9 @@ async def test_apply_then_undo_leaves_the_host_as_found(
         assert session.run is not None
         outcome = {c.rule_id: (c.status, c.error) for c in session.run.changes}
         try:
-            # FAILED means nothing changed (a read-only /proc/sys in a container, say).
-            assert {status for status, _ in outcome.values()} <= SAFE_OUTCOMES, outcome
+            # FAILED means nothing changed: accepted only where /proc/sys may be read-only.
+            allowed = DONE if strict else SAFE_OUTCOMES
+            assert {status for status, _ in outcome.values()} <= allowed, outcome
             applied = [rule_id for rule_id, (status, _) in outcome.items() if status in DONE]
             assert applied, outcome
             again = await remediate(

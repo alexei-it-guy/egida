@@ -38,5 +38,21 @@ SSH change after a refused new connection, and let a 30 s watchdog restore `sshd
 on its own. Each snapshots the files and kernel values it may touch and asserts the host
 ends as it began. Use disposable VMs with a snapshot anyway, and keep a console open.
 Runs leave their record in `/var/backups/egida/<run id>/` on the host; delete old ones by
-hand when no longer needed. In unprivileged containers kernel fixes end `failed` (the host
-owns `/proc/sys`); the suite accepts that, never `undo-failed` or `rolled-back`.
+hand when no longer needed. In containers kernel fixes end `failed` (the host owns
+`/proc/sys`); the suite accepts that only when `systemd-detect-virt` names a container or
+is missing (Alpine), never `undo-failed` or `rolled-back`. On a VM or bare metal every
+reversible fix must apply.
+
+On systemd hosts the watchdog runs as a transient unit (`egida-watchdog-<run>-NN`, see
+`systemctl list-units 'egida-watchdog-*'` while a test runs) and sshd reloads through the
+`ssh` unit (Debian, Ubuntu) or `sshd` (Fedora, RHEL). Prepare the host first:
+
+- Debian: install `sudo` and add the admin user to the `sudo` group; a minimal install
+  with a root password has neither, and root may not log in over SSH with a password.
+- Fedora: the admin user in `wheel` is enough. SELinux stays enforcing: the backups
+  keep their labels (`cp -a`).
+- Take a VM snapshot before `EGIDA_LAB_CHANGES=1`, and keep a console open.
+
+```bash
+EGIDA_LAB=DEBIAN,FEDORA EGIDA_LAB_CHANGES=1 pytest tests/system -v
+```
