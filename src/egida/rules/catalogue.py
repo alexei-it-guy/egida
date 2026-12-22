@@ -8,10 +8,16 @@ from egida.core.models import AuditRule
 from egida.rules.loader import load_rules
 from egida.rules.profiles import available_profiles, rules_for_profile
 
+PACKAGE_DATA = Path(__file__).parents[1] / "_data"
+"""Where an installed wheel keeps ``data/rules``, ``profiles`` and ``templates``."""
+
 
 def find_project_root(candidates: Iterable[Path] | None = None) -> Path:
-    """The directory holding ``data/rules`` and ``profiles``: the cwd or the source tree."""
-    for candidate in candidates or (Path.cwd(), Path(__file__).parents[3]):
+    """The directory holding ``data/rules`` and ``profiles``.
+
+    The cwd, then the source tree, then the data an installed wheel carries.
+    """
+    for candidate in candidates or (Path.cwd(), Path(__file__).parents[3], PACKAGE_DATA):
         if (candidate / "data" / "rules").is_dir() and (candidate / "profiles").is_dir():
             return candidate
     raise EgidaError("project data directory was not found")

@@ -7,6 +7,13 @@ pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy src && pytest
 ```
 
+CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
+- ruff and mypy;
+- pytest on Linux, macOS and Windows with Python 3.12 and 3.13 (`tests/system` skips
+  itself there, with no lab hosts);
+- a build of the sdist and wheel, then a clean install of the wheel that loads the
+  catalogue from outside the checkout.
+
 Tests use pytest-asyncio in auto mode, so `async def test_...` works without markers.
 `tests/fakes.py` provides `FakeHost` (a scripted remote host behind the `Executor`
 interface) and `make_rule`. SSH protocol tests run an in-process AsyncSSH server; no

@@ -91,6 +91,10 @@ block, and optionally `when` (distribution IDs or ID_LIKE values), `fallback`,
 `ok_exit_codes`, `not_applicable_exit_codes`, `if_missing`, `init`, `collect` and `note`.
 See `docs/rules.md`.
 
+`find_project_root` looks for `data/rules` and `profiles` in the working directory, then
+in the source tree, then in `egida/_data/`, where the wheel carries the catalogue, the
+profiles and the report templates (`force-include` in `pyproject.toml`).
+
 The engine evaluates a rule as follows:
 
 1. NOT_APPLICABLE if the target's distribution is not in `distributions`.
