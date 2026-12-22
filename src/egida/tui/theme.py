@@ -6,6 +6,7 @@ from textual.widgets import Static
 
 from egida import __version__
 from egida.core.models import PrivilegeLevel, ResultStatus, Severity
+from egida.remediation.models import ChangeStatus
 
 GOLD = "#D6B15F"
 GREEN = "#328942"
@@ -115,6 +116,24 @@ def category_label(category: str) -> str:
 def severity_text(severity: Severity) -> Text:
     label, style = SEVERITY_STYLE[severity]
     return Text(f"■ {label}", style=style)
+
+
+#: Apply-mode change states, as the plan and the results show them.
+CHANGE_STYLE: dict[ChangeStatus, tuple[str, str]] = {
+    ChangeStatus.READY: ("● listo", f"bold {BLUE}"),
+    ChangeStatus.NOOP: ("✔ ya cumple", GREEN_T),
+    ChangeStatus.BLOCKED: ("⊘ bloqueado", ORANGE),
+    ChangeStatus.UNSUPPORTED: ("– sin fix automático", "dim"),
+    ChangeStatus.APPLIED: ("✔ aplicado", f"bold {GREEN_T}"),
+    ChangeStatus.ROLLED_BACK: ("↺ revertido", GOLD),
+    ChangeStatus.FAILED: ("✖ falló, deshecho", RED),
+    ChangeStatus.UNDO_FAILED: ("‼ deshacer falló", f"bold {RED}"),
+}
+
+
+def change_text(status: ChangeStatus) -> Text:
+    label, style = CHANGE_STYLE[status]
+    return Text(label, style=style)
 
 
 def status_text(status: ResultStatus | None) -> Text:

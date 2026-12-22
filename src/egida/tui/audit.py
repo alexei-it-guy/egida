@@ -24,9 +24,18 @@ from textual.widgets import (
 from egida.core.exceptions import EgidaError
 from egida.core.models import AuditResult, AuditRule, ResultStatus
 from egida.execution.base import ExecutionResult
+from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.rules.catalogue import profile_names
-from egida.tui.dialogs import ExportDialog, PlanDialog, ProfileDialog, SudoersDialog
-from egida.tui.session import AUTH_LABEL, AuditSession, recent_from_session
+from egida.tui.dialogs import (
+    ApplyAuthDialog,
+    ApplyResultDialog,
+    ExportDialog,
+    PlanDialog,
+    ProfileDialog,
+    SudoersDialog,
+    plan_text,
+)
+from egida.tui.session import AUTH_LABEL, ApplyCredentials, AuditSession, recent_from_session
 from egida.tui.theme import (
     BLUE,
     GOLD,
@@ -46,8 +55,6 @@ if TYPE_CHECKING:
     from egida.tui.app import EgidaApp
 
 STEPS = ("Conexión", "Exploración", "Auditoría", "Fixes", "Aplicar", "Informe")
-#: Steps that need apply mode, which does not exist yet.
-LOCKED_STEPS = frozenset({"Aplicar"})
 
 FILTERS: tuple[tuple[str, frozenset[ResultStatus] | None], ...] = (
     ("todas", None),
@@ -159,6 +166,7 @@ class AuditScreen(Screen[None]):
         Binding("p", "profile", "Perfil"),
         Binding("f", "filter", "Filtrar"),
         Binding("a", "plan", "Plan de fixes"),
+        Binding("d", "simulate", "Simular"),
         Binding("e", "export", "Exportar informe"),
         Binding("s", "sudoers", "Allowlist sudoers"),
         Binding("r", "reaudit", "Re-auditar"),
@@ -216,23 +224,26 @@ class AuditScreen(Screen[None]):
                     with TabPane("Consola", id="tab-console"):
                         yield RichLog(id="console", markup=False, wrap=True)
                     with TabPane("Cambios (diff)", id="tab-diff"):
-                        yield Static(
-                            "Aquí se mostrará el diff de cada fix cuando exista el modo aplicar "
-                            "(fase 3). La auditoría es de solo lectura y no cambia nada.",
-                            classes="hint",
-                        )
+                        with VerticalScroll():
+                            yield Static(
+                                "Marca reglas en FALLA y pulsa «Simular» o «Plan de fixes» para "
+                                "ver aquí el diff de cada cambio. La auditoría no cambia nada.",
+                                id="diff-view",
+                                classes="hint",
+                            )
                     with TabPane("Backups", id="tab-backups"):
-                        yield Static(
-                            "Las copias de seguridad llegarán con el modo aplicar (fase 3). "
-                            "Esta sesión no ha creado ninguna.",
-                            classes="hint",
-                        )
+                        with VerticalScroll():
+                            yield Static(
+                                "Esta sesión todavía no ha aplicado cambios ni creado copias.",
+                                id="backups-view",
+                                classes="hint",
+                            )
             with VerticalScroll(id="right", classes="panel"):
                 yield Static(id="detail")
         with Horizontal(id="actions"):
             yield Static(id="selinfo")
             yield Button("Perfil", id="profile-btn", variant="default")
-            yield Button("Simular (dry-run)", id="dryrun", variant="default", disabled=True)
+            yield Button("Simular (dry-run)", id="dryrun", variant="default")
             yield Button("Plan de fixes", id="plan-btn", variant="primary")
         yield Footer()
 
@@ -241,7 +252,7 @@ class AuditScreen(Screen[None]):
         self.query_one("#cats").border_title = "Categorías"
         self.query_one("#right").border_title = "Detalle de la regla"
         self.query_one("#bottom").border_title = "Actividad"
-        self.query_one("#dryrun", Button).tooltip = "Disponible con el modo aplicar (fase 3)"
+        self.query_one("#dryrun", Button).tooltip = "Calcula el plan en el servidor sin aplicarlo"
         table = self.query_one("#rules", DataTable)
         table.add_column(" ", key="mark", width=3)
         table.add_column("Estado", key="status", width=15)
@@ -296,9 +307,7 @@ class AuditScreen(Screen[None]):
         for index, step in enumerate(STEPS):
             if index:
                 bar.append("  ")
-            if step in LOCKED_STEPS:
-                bar.append(f"⊘ {step} (fase 3)", style="dim")
-            elif step == "Informe" and self.exported:
+            if step == "Informe" and self.exported:
                 bar.append(f"✔ {step}", style=GREEN_T)
             elif step == self.step:
                 bar.append(f"● {step}", style=f"bold {GOLD}")
@@ -468,7 +477,7 @@ class AuditScreen(Screen[None]):
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
-        for button_id in ("#profile-btn", "#plan-btn"):
+        for button_id in ("#profile-btn", "#plan-btn", "#dryrun"):
             self.query_one(button_id, Button).disabled = busy
 
     # ------------------------------------------------------------------ events
@@ -486,6 +495,8 @@ class AuditScreen(Screen[None]):
             self.action_profile()
         elif event.button.id == "plan-btn":
             self.action_plan()
+        elif event.button.id == "dryrun":
+            self.action_simulate()
 
     # ------------------------------------------------------------------ actions
     def action_reaudit(self) -> None:
@@ -568,11 +579,125 @@ class AuditScreen(Screen[None]):
         )
 
     def action_plan(self) -> None:
+        self._start_apply(simulate=False)
+
+    def action_simulate(self) -> None:
+        self._start_apply(simulate=True)
+
+    # ------------------------------------------------------------------ apply mode
+    def _start_apply(self, *, simulate: bool) -> None:
+        """Ask for the secrets this flow needs, then plan on the host (nothing changes)."""
+        if self.busy:
+            self.notify("Espera a que termine la operación en curso.", severity="warning")
+            return
         rules = [rule for rule in self.session.rules if rule.id in self.selected]
         if not rules:
             self.notify("Marca con espacio alguna regla en FALLA.", severity="warning")
             return
-        self.app.push_screen(PlanDialog(rules, self.session.settings.label))
+        facts = self.session.facts
+        needs_sudo = not self.session.settings.local and not (facts and facts.uid == 0)
+        needs_ssh = self.session.needs_ssh_password(rules)
+
+        def got(credentials: ApplyCredentials | None) -> None:
+            if credentials is not None:
+                self.run_worker(
+                    self._plan(rules, credentials, simulate), exclusive=True, group="apply"
+                )
+
+        if needs_sudo or needs_ssh:
+            self.app.push_screen(
+                ApplyAuthDialog(self.session.settings.label, sudo=needs_sudo, ssh=needs_ssh), got
+            )
+        else:
+            got(ApplyCredentials())
+
+    async def _plan(
+        self, rules: list[AuditRule], credentials: ApplyCredentials, simulate: bool
+    ) -> None:
+        self._set_busy(True)
+        try:
+            self._info("Calculando el plan: lectura con sudo, sin cambios en el servidor…")
+            session = await self.session.plan(rules, credentials)
+        except Exception as exc:  # noqa: BLE001 - report and keep the session usable
+            self._apply_failed("El plan no pudo calcularse", exc)
+            return
+        finally:
+            self._set_busy(False)
+        self._offer(rules, session.plan, credentials, simulate)
+
+    def _offer(
+        self,
+        rules: list[AuditRule],
+        plan: list[PlannedChange],
+        credentials: ApplyCredentials,
+        simulate: bool,
+    ) -> None:
+        self.query_one("#diff-view", Static).update(plan_text(plan) if plan else "Nada que hacer.")
+        if not plan:
+            self.notify("Ninguna regla seleccionada falla ya: nada que aplicar.")
+            return
+
+        def decided(apply: bool | None) -> None:
+            if apply:
+                self.run_worker(
+                    self._apply(rules, plan, credentials), exclusive=True, group="apply"
+                )
+
+        self.app.push_screen(
+            PlanDialog(plan, self.session.settings.label, simulate=simulate), decided
+        )
+
+    async def _apply(
+        self, rules: list[AuditRule], approved: list[PlannedChange], credentials: ApplyCredentials
+    ) -> None:
+        self._set_busy(True)
+        self._set_step("Aplicar")
+        ready = sum(change.status == ChangeStatus.READY for change in approved)
+        try:
+            self._info(f"Aplicando {ready} cambios con copia de seguridad y verificación…", GOLD)
+            session = await self.session.apply(rules, approved, credentials)
+        except Exception as exc:  # noqa: BLE001 - report and keep the session usable
+            self._apply_failed("El modo aplicar se detuvo", exc)
+            return
+        finally:
+            self._set_busy(False)
+        if session.run is None:
+            self._info("El servidor cambió desde el plan: no se aplicó nada.", ORANGE)
+            self.notify("Revisa el nuevo plan antes de aplicar.", title="Plan", severity="warning")
+            self._offer(rules, session.plan, credentials, simulate=False)
+            return
+        self._show_run(session.run)
+        self.app.push_screen(
+            ApplyResultDialog(session.run, self.session.last_run_dir),
+            lambda _closed: self.action_reaudit(),
+        )
+
+    def _show_run(self, run: ApplyRun) -> None:
+        for change in run.changes:
+            if change.status == ChangeStatus.NOOP:
+                continue
+            style = GREEN_T if change.status == ChangeStatus.APPLIED else ORANGE
+            detail = f" ({change.error})" if change.error else ""
+            self._info(f"{change.rule_id}: {change.status.value}{detail}", style)
+        text = Text()
+        directory = self.session.last_run_dir
+        if directory is not None:
+            text.append("Registro local: ", style="dim")
+            text.append(f"{directory}\n")
+        text.append("Copias en el servidor: ", style="dim")
+        text.append(f"{run.backup_dir}\n")
+        for change in run.changes:
+            for backup in change.backups:
+                text.append(f"  {backup.path} → {backup.server_copy}\n")
+        self.query_one("#backups-view", Static).update(text)
+        if any(change.status == ChangeStatus.UNDO_FAILED for change in run.changes):
+            self.notify("Un deshacer falló: revisa rollback.sh.", severity="error", timeout=30)
+
+    def _apply_failed(self, what: str, exc: Exception) -> None:
+        known = isinstance(exc, EgidaError | OSError | ValueError | RuntimeError)
+        message = str(exc) if known else f"error inesperado ({type(exc).__name__}): {exc}"
+        self._info(f"{what}: {message}", RED)
+        self.notify(message, title="Modo aplicar", severity="error")
 
     def action_export(self) -> None:
         report = self.session.report
