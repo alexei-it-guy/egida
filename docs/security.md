@@ -60,6 +60,15 @@ automatically; the user must select a separate trust file or explicitly update t
 entry after independent verification. Cancelling leaves the trust store unchanged and
 sends no credentials.
 
+From the command line, `egida hostkeys add USER@HOST` does the same probe (and checks the
+ProxyJump key first), prints the fingerprint with the server file to compare it against,
+and saves the key only when the user types `yes` at an interactive terminal. Without a
+terminal it refuses, unless `--fingerprint` gives the expected SHA256 fingerprint
+obtained out of band; then the key is saved only if it matches, and only the target, never
+its jump host, is vouched for that way. A piped "yes" is never accepted. The other CLI
+commands never accept a key: their error says whether the key is unknown (and how to add
+it) or differs from the stored one, which may be an interception and is never replaced.
+
 The TUI accepts a masked SSH password when password authentication is selected. It is
 passed straight to AsyncSSH, cleared from the form once connected, and never stored, put
 in a command line, report, console or the recent-servers file. A target password is never

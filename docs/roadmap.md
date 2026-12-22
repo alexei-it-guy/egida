@@ -15,7 +15,9 @@ The full plan lives in the design document of the Linux Hardening project.
   encrypted keys, agent/Pageant, certificates, keyboard-interactive, multi-hop ProxyJump,
   `~/.ssh/config` import and keyring.
 - First-use SSH host keys: explicit fingerprint acceptance and safe `known_hosts`
-  enrollment are implemented in the TUI.
+  enrollment are implemented in the TUI and in `egida hostkeys add` (typed `yes` at a
+  terminal, or a matching `--fingerprint`); CLI errors tell an unknown key from a changed
+  one.
 - `su` and `doas` elevation.
 - Role detection, unauthenticated port scan, scoring, richer inventories.
 

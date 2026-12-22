@@ -323,13 +323,53 @@ def _connection_options(
     return options
 
 
-def _translate(exc: BaseException, user: str, host: str, port: int, via: str = "") -> Exception:
+def _stored_key_state(
+    known_hosts: str, host: str, port: int
+) -> Literal["none", "stored", "revoked"]:
+    """Whether known_hosts holds any key for ``host``:``port``, without the server's key."""
+    try:
+        known = asyncssh.read_known_hosts(known_hosts)
+    except (OSError, ValueError):
+        return "stored"  # unreadable: never suggest that adding a key is harmless
+    trusted, ca_keys, revoked, x509, revoked_certs, subjects, revoked_subjects = known.match(
+        host, "", port
+    )
+    if revoked or revoked_certs or revoked_subjects:
+        return "revoked"
+    return "stored" if trusted or ca_keys or x509 or subjects else "none"
+
+
+def _host_key_error(user: str, host: str, port: int, via: str, known_hosts: str) -> Exception:
+    state = _stored_key_state(known_hosts, host, port)
+    if state == "revoked":
+        return HostKeyValidationError(f"host key for {host}{via} is revoked in known_hosts")
+    if state == "stored":
+        return HostKeyValidationError(
+            f"host key for {host}{via} does not match known_hosts: the server's key changed "
+            "or someone is intercepting the connection (MITM). Verify the key on the server "
+            "before replacing the stored one"
+        )
+    port_option = "" if port == 22 else f" --port {port}"
+    return HostKeyValidationError(
+        f"host key for {host}{via} is not in known_hosts yet. Check its fingerprint and "
+        f"trust it with `egida hostkeys add {user}@{host}{port_option}` or from `egida tui`"
+    )
+
+
+def _translate(
+    exc: BaseException,
+    user: str,
+    host: str,
+    port: int,
+    via: str = "",
+    *,
+    known_hosts: str | None = None,
+) -> Exception:
     """Map AsyncSSH and socket errors to EGIDA errors with an actionable message."""
     if isinstance(exc, asyncssh.HostKeyNotVerifiable):
-        return HostKeyValidationError(
-            f"host key for {host}{via} is unknown or does not match known_hosts; "
-            "verify it and add it first (possible MITM if it changed)"
-        )
+        if known_hosts is not None:
+            return _host_key_error(user, host, port, via, known_hosts)
+        return HostKeyValidationError(f"host key for {host}{via} could not be verified")
     if isinstance(exc, asyncssh.PermissionDenied):
         return TargetConnectionError(f"authentication to {user}@{host}{via} failed")
     if isinstance(exc, TimeoutError):
@@ -398,7 +438,9 @@ class SSHExecutor(Executor):
                     ),
                 )
             except (asyncssh.Error, OSError, TimeoutError) as exc:
-                raise _translate(exc, jump_user, jump_host, jump_port, " (jump host)") from exc
+                raise _translate(
+                    exc, jump_user, jump_host, jump_port, " (jump host)", known_hosts=known_hosts
+                ) from exc
         options = _connection_options(
             user=user,
             port=port,
@@ -416,7 +458,7 @@ class SSHExecutor(Executor):
             if jump is not None:
                 jump.close()
             via = f" via {proxy_jump}" if proxy_jump else ""
-            raise _translate(exc, user, host, port, via) from exc
+            raise _translate(exc, user, host, port, via, known_hosts=known_hosts) from exc
         return cls(host, connection, jump)
 
     async def run(

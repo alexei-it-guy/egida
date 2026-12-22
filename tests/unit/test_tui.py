@@ -484,6 +484,11 @@ async def _apply_aslr(app: EgidaApp, pilot: Pilot[None]) -> AuditScreen:
 
 
 async def _give_undo_sudo(app: EgidaApp, pilot: Pilot[None]) -> None:
+    # The dialog may still be composing on a slow runner: wait for its button.
+    for _ in range(50):
+        if isinstance(app.screen, ApplyAuthDialog) and app.screen.query("#confirm"):
+            break
+        await pilot.pause()
     assert isinstance(app.screen, ApplyAuthDialog) and app.screen.undo
     app.screen.query_one("#sudo-password", Input).value = "sudo-secret"
     app.screen.query_one("#confirm", Button).press()
@@ -527,13 +532,13 @@ async def test_undo_key_lists_this_hosts_runs_and_undoes_one(
         assert isinstance(app.screen, AuditScreen)
 
         await pilot.press("u")
-        await pilot.pause()
+        await _settle(app, pilot)
         dialog = app.screen
         assert isinstance(dialog, RunsDialog)
         assert [recorded.applied for recorded in dialog.runs] == [1]
         assert "kernel.aslr-enabled" in str(dialog.query_one("#run-changes", Static).content)
         dialog.query_one("#undo", Button).press()
-        await pilot.pause()
+        await _settle(app, pilot)
         await _give_undo_sudo(app, pilot)
         assert isinstance(app.screen, ApplyResultDialog)
         assert linux.sysctl["kernel.randomize_va_space"] == "0"
@@ -541,7 +546,7 @@ async def test_undo_key_lists_this_hosts_runs_and_undoes_one(
         await _settle(app, pilot)
 
         await pilot.press("u")
-        await pilot.pause()
+        await _settle(app, pilot)
         dialog = app.screen
         assert isinstance(dialog, RunsDialog)
         assert dialog.query_one("#undo", Button).disabled  # nothing left to undo
@@ -553,7 +558,7 @@ async def test_undo_with_no_recorded_runs_offers_nothing(calls: _Calls, tmp_path
     async with app.run_test(size=(140, 45)) as pilot:
         await _connected_app(pilot, app)
         await pilot.press("u")
-        await pilot.pause()
+        await _settle(app, pilot)
         assert isinstance(app.screen, RunsDialog)
         assert not app.screen.query("#undo")
         assert "No hay ejecuciones" in str(app.screen.query_one(Static).content)
@@ -568,9 +573,9 @@ async def test_undo_refuses_a_run_from_another_host_key(linux: FakeLinux, tmp_pa
         linux.host_key_fingerprint = "ssh-ed25519 SHA256:another-server"
         screen.session.executor.host_key_fingerprint = linux.host_key_fingerprint  # type: ignore[union-attr]
         await pilot.press("u")
-        await pilot.pause()
+        await _settle(app, pilot)
         app.screen.query_one("#undo", Button).press()
-        await pilot.pause()
+        await _settle(app, pilot)
         await _give_undo_sudo(app, pilot)
         assert isinstance(app.screen, AuditScreen)
         assert linux.sysctl["kernel.randomize_va_space"] == "2"  # nothing undone
