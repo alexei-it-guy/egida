@@ -1,5 +1,5 @@
-"""A stateful fake Linux host for apply-mode tests: files, modes, kernel parameters and
-services.
+"""A stateful fake Linux host for apply-mode tests: files, modes, kernel parameters,
+services and mounts.
 
 It understands the discovery commands, the read commands fix handlers use and every
 apply operation, and changes its state the way the real programs would.
@@ -14,7 +14,7 @@ from tests.fakes import DEBIAN_OS_RELEASE
 
 TOOLS = (
     "/usr/bin:\ncat\ngetent\nid\nstat\nsudo\nsysctl\nsystemctl\ntest\nuname\n"
-    "/usr/sbin:\nsshd\n/sbin:\nrc-service\nrc-update\n"
+    "/usr/sbin:\nsshd\n/sbin:\nrc-service\nrc-update\nfindmnt\nmount\n"
 )
 SSHD_CONFIG = "/etc/ssh/sshd_config"
 SSHD_DEFAULTS = {
@@ -91,6 +91,7 @@ class FakeLinux(Executor):
         init: str = "systemd",
         ssh_unit: str = "ssh",
         units: dict[str, Unit] | None = None,
+        mounts: dict[str, list[str]] | None = None,
     ) -> None:
         self.files = dict(files or {})
         self.sysctl = dict(sysctl or {})
@@ -107,6 +108,8 @@ class FakeLinux(Executor):
         self.ssh_unit = ssh_unit
         #: systemd units by full name (``cups.service``), or OpenRC services by name.
         self.units = dict(units or {})
+        #: Live mount options by mount point; "/" is always mounted.
+        self.mounts = {"/": ["rw", "relatime"], **(mounts or {})}
         self.reloads = 0
         #: Simulate a watchdog whose timer expires just before EGIDA confirms.
         self.fire_before_confirm = False
@@ -260,6 +263,28 @@ class FakeLinux(Executor):
                     return _error(" * start-stop-daemon: /bin/sh is already running")
                 self.files[pidfile] = File("4242\n")
                 self.watchdogs.append(script)
+                return _ok()
+            case ["cat", "--", "/proc/mounts"]:
+                lines = [
+                    f"{'tmpfs' if path != '/' else '/dev/sda1'} {path} "
+                    f"{'tmpfs' if path != '/' else 'ext4'} {','.join(options)} 0 0"
+                    for path, options in self.mounts.items()
+                ]
+                return _ok("".join(line + "\n" for line in lines))
+            case ["findmnt", "-n", "-o", "TARGET,OPTIONS", "-T", path]:
+                target = path if path in self.mounts else "/"
+                return _ok(f"{target} {','.join(self.mounts[target])}\n")
+            case ["mount", "-o", options, path]:
+                head, _, flags = options.partition(",")
+                if head != "remount" or path not in self.mounts:
+                    return _error(f"mount: {path}: mount point not mounted or bad option", 32)
+                live = self.mounts[path]
+                for flag in flags.split(","):
+                    opposite = flag[2:] if flag.startswith("no") else f"no{flag}"
+                    if opposite in live:
+                        live.remove(opposite)
+                    if flag.startswith("no") and flag not in live:
+                        live.append(flag)
                 return _ok()
             case ["cat", "--", "/etc/os-release"]:
                 return _ok(DEBIAN_OS_RELEASE)

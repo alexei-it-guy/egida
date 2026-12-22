@@ -548,6 +548,123 @@ class ServiceStateHandler:
         return Prepared(steps=found.steps, undo=found.undo)
 
 
+def live_mount_options(proc_mounts: str, path: str) -> list[str] | None:
+    """Options of the mount on ``path`` from /proc/mounts (the last one wins); None if none."""
+    options = None
+    for line in proc_mounts.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[1] == path:
+            options = fields[3].split(",")
+    return options
+
+
+def set_mount_options(content: str, path: str, add: list[str]) -> str:
+    """Add ``add`` to the options of ``path``'s /etc/fstab entry, changing nothing else."""
+    lines = content.splitlines()
+    found: list[int] = []
+    for position, line in enumerate(lines):
+        fields = line.split()
+        if fields and not fields[0].startswith("#") and len(fields) >= 2 and fields[1] == path:
+            found.append(position)
+    if not found:
+        raise FixError(
+            f"/etc/fstab has no entry for {path}: add one by hand (a tmpfs line, or "
+            f"systemctl enable tmp.mount for /tmp) and run the fix again"
+        )
+    if len(found) > 1:
+        raise FixError(f"/etc/fstab has {len(found)} entries for {path}; fix it by hand")
+    line = lines[found[0]]
+    spans = [match.span() for match in re.finditer(r"\S+", line)]
+    if len(spans) < 4:
+        raise FixError(f"the /etc/fstab entry for {path} has no options field")
+    start, end = spans[3]
+    opposites = {ops.MOUNT_FLAGS[flag] for flag in add}
+    options = [option for option in line[start:end].split(",") if option not in opposites]
+    options += [flag for flag in add if flag not in options]
+    lines[found[0]] = line[:start] + ",".join(options) + line[end:]
+    return "\n".join(lines) + "\n"
+
+
+class MountOptionsHandler:
+    """Add nosuid/nodev/noexec to /tmp or /dev/shm: remount now, keep it in /etc/fstab.
+
+    Only an existing, separate mount with its own /etc/fstab entry is changed. Making /tmp a
+    new mount would hide what is in it and break open sockets, so that stays manual.
+    """
+
+    fix_type = "mount_options"
+
+    @staticmethod
+    def _params(change: PlannedChange) -> tuple[str, list[str]]:
+        path = _text(change.params, "path")
+        add = change.params.get("add")
+        if path not in ops.MOUNT_POINTS:
+            raise FixError(f"{path} is not a mount point EGIDA may change")
+        if (
+            not isinstance(add, list)
+            or not add
+            or not all(isinstance(flag, str) and flag in ops.MOUNT_FLAGS for flag in add)
+            or len(set(add)) != len(add)
+        ):
+            raise FixError(f"mount options must be some of {', '.join(ops.MOUNT_FLAGS)}")
+        return path, [str(flag) for flag in add]
+
+    @staticmethod
+    async def _live(ctx: FixContext, path: str) -> list[str]:
+        result = await ctx.read("cat -- /proc/mounts")
+        options = live_mount_options(result.stdout, path)
+        if result.return_code != 0 or options is None:
+            raise FixError(
+                f"{path} is not a separate mount; making it one is a manual change "
+                f"(it would hide the files in it and break open sockets)"
+            )
+        return options
+
+    async def plan(self, ctx: FixContext, change: PlannedChange) -> PlannedChange:
+        path, add = self._params(change)
+        live = await self._live(ctx, path)
+        before = await ctx.planned_file(ops.FSTAB)
+        if before is None:
+            raise FixError(f"{ops.FSTAB} does not exist")
+        after = set_mount_options(before, path, add)
+        ctx.preview[ops.FSTAB] = after
+        missing = [flag for flag in add if flag not in live]
+        now = f"{path}: {','.join(live)} + {','.join(missing)} (now)\n" if missing else ""
+        return change.model_copy(
+            update={
+                "target": path,
+                "diff": now + file_diff(ops.FSTAB, before, after),
+                "status": ChangeStatus.READY if missing or before != after else ChangeStatus.NOOP,
+            }
+        )
+
+    async def prepare(self, ctx: FixContext, change: PlannedChange) -> Prepared:
+        path, add = self._params(change)
+        live = await self._live(ctx, path)
+        before = await ctx.read_file(ops.FSTAB)
+        if before is None:
+            raise FixError(f"{ops.FSTAB} does not exist")
+        after = set_mount_options(before, path, add)
+        missing = [flag for flag in add if flag not in live]
+        prepared = (
+            _rewrite(ctx, change, ops.FSTAB, before, after)
+            if before != after
+            else Prepared(steps=[], undo=[])
+        )
+        if missing:
+            # The live mount first: where remounting is not allowed (containers) it fails
+            # before /etc/fstab changes, so there is nothing to undo.
+            flags = ",".join(missing)
+            undo = ",".join(ops.MOUNT_FLAGS[flag] for flag in missing)
+            prepared.steps.insert(
+                0, Step(command=ops.operation("mount", "-o", f"remount,{flags}", path))
+            )
+            prepared.undo.append(
+                Step(command=ops.operation("mount", "-o", f"remount,{undo}", path))
+            )
+        return prepared
+
+
 HANDLERS: dict[str, FixHandler] = {
     handler.fix_type: handler
     for handler in (
@@ -556,5 +673,6 @@ HANDLERS: dict[str, FixHandler] = {
         LoginDefsHandler(),
         SshdOptionHandler(),
         ServiceStateHandler(),
+        MountOptionsHandler(),
     )
 }
