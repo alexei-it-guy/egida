@@ -5,17 +5,19 @@ from pathlib import Path
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Label, Select, Static, TextArea
 
 from egida.core.models import AuditReport, AuditRule, TargetFacts
 from egida.execution.ssh import HostKeyProbe
 from egida.privileges.sudoers import privileged_commands, render_sudoers
+from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.reporting.html import write_html
 from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
-from egida.tui.theme import GOLD, GREEN_T, ORANGE, severity_text
+from egida.tui.session import ApplyCredentials
+from egida.tui.theme import GOLD, GREEN_T, ORANGE, RED, change_text
 
 REPORT_FORMATS = (("JSON", "json"), ("Markdown", "md"), ("HTML", "html"))
 
@@ -274,78 +276,190 @@ class SudoersDialog(_Dialog[Path | None]):
         self.dismiss(destination)
 
 
-class PlanDialog(_Dialog[None]):
-    """Preview of the fixes the user selected.
+class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
+    """Ask for the secrets one plan-and-apply flow needs; they are never stored."""
 
-    Apply mode (typed fix handlers with backups, verification and anti-lockout) does not
-    exist yet, so this dialog changes nothing and its apply button stays disabled.
-    """
-
-    def __init__(self, rules: list[AuditRule], target_label: str) -> None:
-        super().__init__(f"Plan de fixes · {target_label}")
-        self.rules = rules
-        self.target_label = target_label
+    def __init__(self, target_label: str, *, sudo: bool, ssh: bool) -> None:
+        super().__init__(f"Modo aplicar · {target_label}")
+        self.sudo = sudo
+        self.ssh = ssh
 
     def compose(self) -> ComposeResult:
-        affects_ssh = [rule for rule in self.rules if rule.flags.get("affects_ssh")]
-        with Vertical(classes="dialog", id="plan-dialog"):
+        with Vertical(classes="dialog"):
             yield Static(
-                Text.assemble(
-                    (
-                        "1 regla seleccionada"
-                        if len(self.rules) == 1
-                        else f"{len(self.rules)} reglas seleccionadas",
-                        "bold",
-                    ),
-                    (" en ", ""),
-                    (self.target_label, "bold"),
-                    (".\n", ""),
-                    ("⚠ ", ORANGE),
-                    (
-                        "El modo aplicar todavía no está disponible (fase 3): EGIDA no "
-                        "modificará nada en este servidor. Este plan es solo una vista previa.",
-                        "",
-                    ),
-                )
+                "Para calcular el plan EGIDA vuelve a comprobar las reglas con sudo completo; "
+                "nada cambia hasta que confirmes el plan.",
+                classes="hint",
             )
-            table: DataTable[object] = DataTable(id="plan", cursor_type="none")
-            yield table
-            lines = [
-                Text("\nCuando exista el modo aplicar, cada cambio irá con:", style="bold"),
-                Text("  ✔ copia de seguridad en el servidor y en local", style=GREEN_T),
-                Text("  ✔ diff, verificación y deshacer; CHANGES.md y rollback.sh", style=GREEN_T),
-            ]
-            if affects_ssh:
-                lines.append(
-                    Text(
-                        f"  ✔ {len(affects_ssh)} afectan al acceso SSH: temporizador de rollback "
-                        "en el servidor y prueba de nueva conexión, obligatorios",
-                        style=GREEN_T,
-                    )
+            if self.sudo:
+                yield Label("Contraseña de sudo", classes="lbl")
+                yield Input(password=True, id="sudo-password", placeholder="vacía si no la pide")
+            if self.ssh:
+                yield Label("Contraseña SSH (prueba de nueva conexión)", classes="lbl")
+                yield Input(password=True, id="ssh-password")
+                yield Static(
+                    "Hay cambios que afectan al acceso SSH: tras cada uno EGIDA abre una "
+                    "conexión nueva con tus credenciales antes de confirmarlo.",
+                    classes="hint",
                 )
-            yield Static(Text("\n").join(lines))
+            yield Static(
+                "Se usan solo en memoria durante esta operación y no se guardan.", classes="hint"
+            )
+            yield Static("", id="dialog-error", classes="error")
             with Horizontal(classes="dialog-buttons"):
-                yield Button("Cerrar", id="cancel", variant="default")
-                yield Button("Aplicar ahora", id="apply-now", variant="success", disabled=True)
-
-    def on_mount(self) -> None:
-        super().on_mount()
-        table = self.query_one("#plan", DataTable)
-        table.add_columns("#", "Regla", "Severidad", "Acceso SSH", "Remediación")
-        for index, rule in enumerate(self.rules, start=1):
-            risk = (
-                Text("afecta · anti-bloqueo", style=ORANGE)
-                if rule.flags.get("affects_ssh")
-                else Text("no", style=GREEN_T)
-            )
-            table.add_row(
-                str(index),
-                rule.id,
-                severity_text(rule.severity),
-                risk,
-                Text(rule.remediation or "—", overflow="ellipsis", no_wrap=True),
-            )
+                yield Button("Cancelar", id="cancel", variant="default")
+                yield Button("Calcular plan", id="confirm", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
             self.dismiss(None)
+        else:
+            self._submit()
+
+    def on_input_submitted(self) -> None:
+        self._submit()
+
+    def _submit(self) -> None:
+        sudo = self.query_one("#sudo-password", Input).value if self.sudo else ""
+        ssh = self.query_one("#ssh-password", Input).value if self.ssh else ""
+        if self.ssh and not ssh:
+            self.query_one("#dialog-error", Static).update(
+                "Escribe la contraseña SSH: sin ella no hay prueba de nueva conexión."
+            )
+            return
+        self.dismiss(ApplyCredentials(sudo_password=sudo or None, ssh_password=ssh or None))
+
+
+def plan_text(plan: list[PlannedChange]) -> Text:
+    """Each change with its status, notes and diff, as plain text (diffs come from the host)."""
+    text = Text()
+    for change in plan:
+        text.append(f"{change.index}. {change.rule_id}  ", style="bold")
+        text.append_text(change_text(change.status))
+        text.append("\n")
+        for note in (change.reason, *change.warnings):
+            if note:
+                text.append(f"   {note}\n", style="dim")
+        for line in change.diff.splitlines():
+            style = GREEN_T if line.startswith("+") else RED if line.startswith("-") else ""
+            text.append(f"   {line}\n", style=style)
+        text.append("\n")
+    return text
+
+
+class PlanDialog(_Dialog[bool]):
+    """The plan EGIDA computed on the host: each change, its diff and its risks.
+
+    Diffs and targets come from the server, so they are shown as plain text, never markup.
+    Returns True only when the user presses the apply button.
+    """
+
+    cancel_value = False
+    DEFAULT_CSS = """
+    #plan-dialog { width: 110; height: 90%; }
+    #plan { height: auto; max-height: 8; margin-top: 1; }
+    #plan-diff { height: 1fr; margin-top: 1; }
+    """
+
+    def __init__(
+        self, plan: list[PlannedChange], target_label: str, *, simulate: bool = False
+    ) -> None:
+        title = "Simulación" if simulate else "Plan de fixes"
+        super().__init__(f"{title} · {target_label}")
+        self.plan = plan
+        self.target_label = target_label
+        self.simulate = simulate
+
+    @property
+    def ready(self) -> list[PlannedChange]:
+        return [change for change in self.plan if change.status == ChangeStatus.READY]
+
+    def compose(self) -> ComposeResult:
+        ready = self.ready
+        ssh = [change for change in ready if change.affects_ssh]
+        summary = Text()
+        summary.append(f"{len(ready)} de {len(self.plan)} cambios listos", style="bold")
+        summary.append(f" en {self.target_label}.\n")
+        summary.append("✔ ", style=GREEN_T)
+        summary.append(
+            "Cada cambio: copia de seguridad en el servidor y en local, verificación con la "
+            "regla y deshacer automático si no pasa; CHANGES.md, rollback.sh y manifest.json."
+        )
+        if ssh:
+            summary.append("\n⚠ ", style=ORANGE)
+            summary.append(
+                f"{len(ssh)} afectan al acceso SSH: sshd -t, temporizador de rollback en el "
+                "servidor y prueba de nueva conexión antes de confirmar."
+            )
+        with Vertical(classes="dialog", id="plan-dialog"):
+            yield Static(summary)
+            yield DataTable(id="plan", cursor_type="none")
+            with VerticalScroll(id="plan-diff"):
+                yield Static(plan_text(self.plan))
+            with Horizontal(classes="dialog-buttons"):
+                yield Button("Cerrar", id="cancel", variant="default")
+                if not self.simulate:
+                    yield Button(
+                        f"Aplicar {len(ready)} cambios",
+                        id="apply-now",
+                        variant="success",
+                        disabled=not ready,
+                    )
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        table = self.query_one("#plan", DataTable)
+        table.add_columns("#", "Regla", "Estado", "Objetivo", "Acceso SSH")
+        for change in self.plan:
+            table.add_row(
+                str(change.index),
+                Text(change.rule_id),
+                change_text(change.status),
+                Text(change.target or "—", overflow="ellipsis", no_wrap=True),
+                Text("anti-bloqueo", style=ORANGE) if change.affects_ssh else Text("no", "dim"),
+            )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "apply-now")
+
+
+class ApplyResultDialog(_Dialog[None]):
+    """What an apply run did, where it was recorded and how to undo it."""
+
+    DEFAULT_CSS = """
+    #result-body { height: auto; max-height: 70vh; }
+    """
+
+    def __init__(self, run: ApplyRun, directory: Path | None) -> None:
+        super().__init__("Resultado del modo aplicar")
+        self.run = run
+        self.directory = directory
+
+    def compose(self) -> ComposeResult:
+        changes = [c for c in self.run.changes if c.status != ChangeStatus.NOOP]
+        text = Text()
+        for change in changes:
+            text.append(f"{change.index}. {change.rule_id}  ", style="bold")
+            text.append_text(change_text(change.status))
+            text.append("\n")
+            if change.error:
+                text.append(f"   {change.error}\n", style="dim")
+        if self.directory is not None:
+            text.append("\nRegistro: ", style="dim")
+            text.append(str(self.directory))
+            text.append("\nPara deshacer: ", style="dim")
+            text.append(f"egida apply undo USER@HOST {self.directory / 'manifest.json'}")
+        if any(c.status == ChangeStatus.UNDO_FAILED for c in changes):
+            text.append("\n\n‼ ", style=f"bold {RED}")
+            text.append(
+                "Un deshacer falló: revisa el servidor y rollback.sh antes de seguir.",
+                style=RED,
+            )
+        with Vertical(classes="dialog"):
+            with VerticalScroll(id="result-body"):
+                yield Static(text)
+            with Horizontal(classes="dialog-buttons"):
+                yield Button("Cerrar y re-auditar", id="cancel", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)

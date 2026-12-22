@@ -34,8 +34,10 @@ SSH host-key checking is mandatory: EGIDA's persistent app-data `known_hosts` st
 `egida tui` opens the terminal interface: a connection screen (key file, SSH agent or a
 masked password that is never stored; jump host; recent servers and inventory import)
 and an audit screen with the score, categories, rule results, a live console of the
-commands run, rule details, report export and the sudoers allowlist. Fixes can be selected
-and previewed; applying them is done with `egida apply` for now:
+commands run, rule details, report export and the sudoers allowlist. Failing rules can be
+marked, simulated (the plan and diffs, computed on the server without changes) and applied
+with the same backups, verification and anti-lockout flow as `egida apply`; undo is
+`egida apply undo`:
 
 ```
 egida apply ssh admin@web01 --rules kernel.kptr-restricted,users.password-max-days --dry-run

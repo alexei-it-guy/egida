@@ -1,8 +1,8 @@
-"""TUI state that does not depend on Textual: connection settings, the audit session and
-the list of recent servers.
+"""TUI state that does not depend on Textual: connection settings, the audit session,
+apply mode and the list of recent servers.
 
-The TUI calls the same orchestrator as the CLI, in process. Passwords are passed straight
-to the connection and never stored on these objects.
+The TUI calls the same orchestrator and apply engine as the CLI, in process. Passwords are
+passed straight to the connection or to one apply call and never stored on these objects.
 """
 
 import json
@@ -38,6 +38,10 @@ from egida.execution.ssh import (
     parse_proxy_jump,
 )
 from egida.platform.discovery import discover
+from egida.remediation.artifacts import RunRecorder, run_directory
+from egida.remediation.lockout import DEFAULT_WATCHDOG_SECONDS
+from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
+from egida.remediation.session import ApplySession, Login, remediate
 from egida.rules.catalogue import select_rules
 
 AuthMethod = Literal["key", "agent", "password"]
@@ -49,8 +53,11 @@ AUTH_LABEL: dict[AuthMethod, str] = {
     "password": "contraseña",
 }
 MAX_RECENT_SERVERS = 20
+#: Same place as ``egida apply ssh``: manifest.json, CHANGES.md, rollback.sh, backups.
+DEFAULT_RUNS_DIR = DEFAULT_KNOWN_HOSTS.parent / "runs"
 
 __all__ = [
+    "ApplyCredentials",
     "AuditSession",
     "ConnectionSettings",
     "ConsoleExecutor",
@@ -163,6 +170,20 @@ def parse_settings(
     )
 
 
+@dataclass(frozen=True)
+class ApplyCredentials:
+    """Secrets for one plan-and-apply flow; held by the caller, never by the session."""
+
+    sudo_password: str | None = field(default=None, repr=False)
+    #: For the anti-lockout new-connection test when the login uses a password.
+    ssh_password: str | None = field(default=None, repr=False)
+
+
+def plan_signature(plan: list[PlannedChange]) -> list[tuple[str, str, str, str]]:
+    """What the user approved: each change, its status, target and diff."""
+    return [(c.rule_id, c.status.value, c.target, c.diff) for c in plan]
+
+
 def display_command(command: str) -> str:
     """The command as the user should read it, without the fixed locale/PATH prefix."""
     return command.removeprefix(ENVIRONMENT_PREFIX + " ")
@@ -195,14 +216,24 @@ class ConsoleExecutor(Executor):
 class AuditSession:
     """One open connection, reused for discovery, audits and re-audits."""
 
-    def __init__(self, settings: ConnectionSettings, root: Path, listener: CommandListener) -> None:
+    def __init__(
+        self,
+        settings: ConnectionSettings,
+        root: Path,
+        listener: CommandListener,
+        runs_dir: Path = DEFAULT_RUNS_DIR,
+    ) -> None:
         self.settings = settings
         self.root = root
         self.listener = listener
+        self.runs_dir = runs_dir
         self.executor: Executor | None = None
         self.facts: TargetFacts | None = None
         self.report: AuditReport | None = None
         self.rules: list[AuditRule] = []
+        #: The last apply run of this session and where it was recorded.
+        self.last_run: ApplyRun | None = None
+        self.last_run_dir: Path | None = None
 
     @property
     def connected(self) -> bool:
@@ -242,6 +273,89 @@ class AuditSession:
         if self.report is None:
             return None
         return next((item for item in self.report.results if item.rule_id == rule_id), None)
+
+    def needs_ssh_password(self, rules: list[AuditRule]) -> bool:
+        """The anti-lockout test logs in again: with a password login it needs it."""
+        return self.settings.auth == "password" and any(
+            rule.flags.get("affects_ssh") for rule in rules
+        )
+
+    def login(self, credentials: ApplyCredentials) -> Login:
+        """The anti-lockout new-connection test: same target, same credentials."""
+        if self.settings.local:
+            return Login(watchdog_seconds=DEFAULT_WATCHDOG_SECONDS)
+        target, settings = self.settings.target(), self.settings
+        password = credentials.ssh_password
+
+        async def reconnect() -> str | None:
+            try:
+                probe = await connect(target, allow_agent=settings.allow_agent, password=password)
+            except Exception as exc:  # noqa: BLE001 - any failure to log in again counts
+                return str(exc) or type(exc).__name__
+            try:
+                result = await probe.run("id -u", timeout=target.timeout)
+                if result.return_code != 0:
+                    return result.transport_error or f"id -u exited with {result.return_code}"
+                return None
+            finally:
+                await probe.close()
+
+        return Login(reconnect=reconnect, user=settings.user, auth=settings.auth)
+
+    async def plan(self, rules: list[AuditRule], credentials: ApplyCredentials) -> ApplySession:
+        """Re-check ``rules`` with full sudo and plan their fixes; changes nothing."""
+        return await self._remediate(rules, credentials, apply=False, approved=None)
+
+    async def apply(
+        self,
+        rules: list[AuditRule],
+        approved: list[PlannedChange],
+        credentials: ApplyCredentials,
+    ) -> ApplySession:
+        """Plan again and apply only if the plan is still the one the user approved.
+
+        ``run`` is None when the host changed in between; ``plan`` then holds the new plan.
+        """
+        session = await self._remediate(rules, credentials, apply=True, approved=approved)
+        if session.run is not None:
+            self.last_run = session.run
+        return session
+
+    async def _remediate(
+        self,
+        rules: list[AuditRule],
+        credentials: ApplyCredentials,
+        *,
+        apply: bool,
+        approved: list[PlannedChange] | None,
+    ) -> ApplySession:
+        recorders: list[RunRecorder] = []
+        host = self.settings.label if self.settings.local else self.settings.host
+
+        def confirm(plan: list[PlannedChange]) -> bool:
+            ready = any(change.status == ChangeStatus.READY for change in plan)
+            return (
+                ready and approved is not None and plan_signature(plan) == plan_signature(approved)
+            )
+
+        def record(run: ApplyRun, files: dict[str, str]) -> None:
+            if not recorders:
+                recorders.append(RunRecorder(run_directory(self.runs_dir, run.host, run.run_id)))
+                self.last_run_dir = recorders[0].directory
+            recorders[0].record(run, files)
+
+        password = credentials.sudo_password
+        return await remediate(
+            self._executor(),
+            rules,
+            host=host,
+            apply=apply,
+            prompt=True,
+            confirm=confirm,
+            recorder=record,
+            password_reader=lambda _prompt: password or "",
+            login=self.login(credentials),
+        )
 
     async def close(self) -> None:
         executor, self.executor = self.executor, None

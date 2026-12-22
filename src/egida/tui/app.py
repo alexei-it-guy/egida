@@ -1,8 +1,9 @@
-"""EGIDA terminal interface: connect to a server, audit it and review the results.
+"""EGIDA terminal interface: connect to a server, audit it, review and apply fixes.
 
-The TUI is a thin layer over the same orchestrator as the CLI and runs it in process,
-on Textual's event loop. It never writes to the audited server: audits are read-only
-and apply mode is not available yet.
+The TUI is a thin layer over the same orchestrator and apply engine as the CLI and runs
+them in process, on Textual's event loop. Audits are read-only; the server only changes
+when the user confirms a plan computed on it, through the same typed fixes, backups,
+verification and anti-lockout flow as ``egida apply ssh``.
 """
 
 from collections import deque
@@ -17,6 +18,7 @@ from egida.tui.audit import AuditScreen, command_line
 from egida.tui.connect import ConnectScreen
 from egida.tui.session import (
     DEFAULT_RECENT_SERVERS,
+    DEFAULT_RUNS_DIR,
     AuditSession,
     ConnectionSettings,
     RecentStore,
@@ -30,9 +32,16 @@ class EgidaApp(App[None]):
     CSS = BASE_CSS
     TITLE = "EGIDA"
 
-    def __init__(self, *, root: Path | None = None, recents: RecentStore | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        root: Path | None = None,
+        recents: RecentStore | None = None,
+        runs_dir: Path = DEFAULT_RUNS_DIR,
+    ) -> None:
         super().__init__()
         self.root = root or find_project_root()
+        self.runs_dir = runs_dir
         self.recents = recents or RecentStore(DEFAULT_RECENT_SERVERS)
         self.session: AuditSession | None = None
         self.console_lines: deque[Text] = deque(maxlen=CONSOLE_LINES)
@@ -41,7 +50,7 @@ class EgidaApp(App[None]):
         self.push_screen(ConnectScreen())
 
     def new_session(self, settings: ConnectionSettings) -> AuditSession:
-        return AuditSession(settings, self.root, self._record_command)
+        return AuditSession(settings, self.root, self._record_command, self.runs_dir)
 
     async def start_audit(self, session: AuditSession) -> None:
         """Take ownership of a connected session and open the audit screen."""

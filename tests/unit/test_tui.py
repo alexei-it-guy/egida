@@ -12,17 +12,22 @@ from egida.core.exceptions import TargetConnectionError
 from egida.core.models import PrivilegeMode
 from egida.execution.base import ExecutionResult
 from egida.execution.ssh import HostKeyProbe
+from egida.remediation.models import ChangeStatus, PlannedChange
+from egida.rules.catalogue import select_rules
 from egida.tui.app import EgidaApp
 from egida.tui.audit import AuditScreen, command_line
 from egida.tui.connect import ConnectScreen
-from egida.tui.dialogs import PlanDialog
+from egida.tui.dialogs import ApplyAuthDialog, ApplyResultDialog, PlanDialog
 from egida.tui.session import (
+    ApplyCredentials,
+    AuditSession,
     ConnectionSettings,
     ConsoleExecutor,
     RecentServer,
     RecentStore,
     parse_settings,
 )
+from tests.fake_linux import FakeLinux
 from tests.fakes import FakeHost, ok
 
 ROOT = Path(__file__).parents[2]
@@ -335,25 +340,212 @@ async def test_connection_errors_never_show_the_password(
             assert not app.screen.query_one("#connect", Button).disabled
 
 
-async def test_only_failed_rules_can_be_marked_and_plan_cannot_apply(calls: _Calls) -> None:
+def _linux(**options: Any) -> FakeLinux:
+    """A Debian host with ASLR off (kernel.aslr-enabled fails) and sudo with a password."""
+    return FakeLinux(
+        sysctl={"kernel.randomize_va_space": "0"},
+        uid=1000,
+        sudo="password",
+        sudo_password="sudo-secret",
+        **options,
+    )
+
+
+@pytest.fixture
+def linux(monkeypatch: pytest.MonkeyPatch, calls: _Calls) -> FakeLinux:
+    """Every connection, the audit's and the anti-lockout probe's, reaches one host."""
+    host = _linux()
+
+    async def connect(target: Any, *, allow_agent: bool = True, password: str | None = None):
+        calls.connect.append({"target": target, "allow_agent": allow_agent, "password": password})
+        return host
+
+    monkeypatch.setattr(session_module, "connect", connect)
+    return host
+
+
+async def _mark_aslr(pilot: Pilot[None], app: EgidaApp) -> AuditScreen:
+    screen = await _connected_app(pilot, app)
+    table = screen.query_one("#rules", DataTable)
+    table.focus()
+    table.move_cursor(row=table.get_row_index("kernel.aslr-enabled"))
+    await pilot.press("space")
+    assert screen.selected == {"kernel.aslr-enabled"}
+    return screen
+
+
+async def _give_sudo(app: EgidaApp, pilot: Pilot[None], password: str = "sudo-secret") -> None:
+    assert isinstance(app.screen, ApplyAuthDialog)
+    assert not app.screen.query("#ssh-password")
+    app.screen.query_one("#sudo-password", Input).value = password
+    app.screen.query_one("#confirm", Button).press()
+    await _settle(app, pilot)
+
+
+async def test_only_failed_rules_can_be_marked(calls: _Calls) -> None:
     app = EgidaApp(root=ROOT, recents=RecentStore(None))
     async with app.run_test(size=(140, 45)) as pilot:
         screen = await _connected_app(pilot, app)
         table = screen.query_one("#rules", DataTable)
         table.focus()
-        failing = "kernel.aslr-enabled"
         for index in range(table.row_count):
             table.move_cursor(row=index)
             await pilot.press("space")
-        assert screen.selected == {failing}
+        assert screen.selected == {"kernel.aslr-enabled"}
 
+
+async def test_cancelling_the_credentials_changes_nothing(linux: FakeLinux) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
         await pilot.press("a")
         await pilot.pause()
-        assert isinstance(app.screen, PlanDialog)
-        assert app.screen.query_one("#apply-now", Button).disabled
+        assert isinstance(app.screen, ApplyAuthDialog)
         await pilot.press("escape")
         await pilot.pause()
         assert isinstance(app.screen, AuditScreen)
+        assert linux.sysctl["kernel.randomize_va_space"] == "0"
+
+
+async def test_plan_then_apply_changes_the_host_and_records_the_run(
+    linux: FakeLinux, tmp_path: Path
+) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        screen = await _mark_aslr(pilot, app)
+        await pilot.press("a")
+        await pilot.pause()
+        await _give_sudo(app, pilot)
+
+        dialog = app.screen
+        assert isinstance(dialog, PlanDialog)
+        (change,) = dialog.plan
+        assert change.status == ChangeStatus.READY
+        assert "kernel.randomize_va_space: 0 -> 2" in change.diff
+        assert linux.sysctl["kernel.randomize_va_space"] == "0"  # planning changes nothing
+        assert "0 -> 2" in str(screen.query_one("#diff-view", Static).content)
+
+        dialog.query_one("#apply-now", Button).press()
+        await _settle(app, pilot)
+        assert isinstance(app.screen, ApplyResultDialog)
+        assert linux.sysctl["kernel.randomize_va_space"] == "2"
+        run = screen.session.last_run
+        assert run is not None and run.changes[0].status == ChangeStatus.APPLIED
+        directory = screen.session.last_run_dir
+        assert directory is not None and (directory / "manifest.json").is_file()
+        assert (directory / "rollback.sh").is_file()
+
+        app.screen.query_one("#cancel", Button).press()
+        await _settle(app, pilot)
+        assert isinstance(app.screen, AuditScreen)
+        result = screen.session.result_for("kernel.aslr-enabled")
+        assert result is not None and result.status.value == "PASS"
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "sysctl -w kernel.randomize_va_space=2" in console
+        assert "sudo-secret" not in console
+        assert "sudo-secret" not in (directory / "manifest.json").read_text()
+
+
+async def test_plan_dialog_with_long_diffs_fits_a_small_terminal() -> None:
+    diff = "".join(f"+line {n}\n" for n in range(200))
+    plan = [
+        PlannedChange(
+            index=n,
+            rule_id=f"x.rule-{n}",
+            title="x",
+            fix_type="sysctl",
+            target="kernel.x",
+            status=ChangeStatus.READY,
+            diff=diff,
+        )
+        for n in range(1, 13)
+    ]
+    app = EgidaApp(root=ROOT, recents=RecentStore(None))
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.push_screen(PlanDialog(plan, "admin@web01"))
+        await pilot.pause()
+        button = app.screen.query_one("#apply-now", Button).region
+        assert button.height > 0 and button.bottom <= 24 and button.right <= 80
+
+
+async def test_simulation_shows_the_plan_and_cannot_apply(linux: FakeLinux) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
+        await pilot.press("d")
+        await pilot.pause()
+        await _give_sudo(app, pilot)
+        assert isinstance(app.screen, PlanDialog)
+        assert not app.screen.query("#apply-now")
+        await pilot.press("escape")
+        await pilot.pause()
+    assert linux.sysctl["kernel.randomize_va_space"] == "0"
+    assert not [command for command in linux.commands if "sysctl -w" in command]
+
+
+async def test_a_plan_that_changed_on_the_host_is_not_applied(linux: FakeLinux) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
+        await pilot.press("a")
+        await pilot.pause()
+        await _give_sudo(app, pilot)
+        assert isinstance(app.screen, PlanDialog)
+        linux.sysctl["kernel.randomize_va_space"] = "1"  # someone changed it meanwhile
+        app.screen.query_one("#apply-now", Button).press()
+        await _settle(app, pilot)
+        dialog = app.screen
+        assert isinstance(dialog, PlanDialog)  # the new plan, to review again
+        assert "kernel.randomize_va_space: 1 -> 2" in dialog.plan[0].diff
+    assert linux.sysctl["kernel.randomize_va_space"] == "1"
+    assert not [command for command in linux.commands if "sysctl -w" in command]
+
+
+async def test_a_wrong_sudo_password_plans_nothing(linux: FakeLinux) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
+        await pilot.press("a")
+        await pilot.pause()
+        await _give_sudo(app, pilot, password="wrong")
+        assert isinstance(app.screen, AuditScreen)
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "El plan no pudo calcularse" in console and "sudo" in console
+        assert "wrong" not in console
+
+
+async def test_password_logins_reuse_the_ssh_password_only_for_the_reconnect_test(
+    calls: _Calls,
+) -> None:
+    settings = ConnectionSettings(host="web01", user="admin", auth="password")
+    session = AuditSession(settings, ROOT, lambda _command, _result: None)
+    rules = {rule.id: rule for rule in select_rules(ROOT, "strict")}
+    assert session.needs_ssh_password([rules["ssh.max-auth-tries"]])
+    assert not session.needs_ssh_password([rules["kernel.aslr-enabled"]])
+    credentials = ApplyCredentials(sudo_password="s", ssh_password="ssh-secret")
+    assert "ssh-secret" not in repr(credentials)
+    login = session.login(credentials)
+    assert login.auth == "password" and login.user == "admin"
+    assert login.reconnect is not None
+    assert await login.reconnect() is None
+    assert calls.connect[-1]["password"] == "ssh-secret"
+    assert "ssh-secret" not in repr(session.__dict__)
+
+
+async def test_password_login_with_an_ssh_rule_asks_for_the_ssh_password() -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None))
+    async with app.run_test(size=(120, 40)) as pilot:
+        results: list[ApplyCredentials | None] = []
+        app.push_screen(ApplyAuthDialog("admin@web01", sudo=False, ssh=True), results.append)
+        await pilot.pause()
+        app.screen.query_one("#confirm", Button).press()
+        await pilot.pause()
+        error = str(app.screen.query_one("#dialog-error", Static).content)
+        assert "contraseña SSH" in error
+        app.screen.query_one("#ssh-password", Input).value = "ssh-secret"
+        app.screen.query_one("#confirm", Button).press()
+        await pilot.pause()
+    assert results == [ApplyCredentials(sudo_password=None, ssh_password="ssh-secret")]
 
 
 async def test_filter_and_category_narrow_the_rule_table(calls: _Calls) -> None:

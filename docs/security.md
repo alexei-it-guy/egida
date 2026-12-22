@@ -64,8 +64,16 @@ The TUI accepts a masked SSH password when password authentication is selected. 
 passed straight to AsyncSSH, cleared from the form once connected, and never stored, put
 in a command line, report, console or the recent-servers file. A target password is never
 reused for a ProxyJump host. The connection flow handles every exception itself, because
-Textual's crash screen prints local variables. The TUI never asks for a sudo password:
-privileged rules run only with NOPASSWD sudo or the restricted allowlist.
+Textual's crash screen prints local variables. Audits in the TUI never ask for a sudo
+password: privileged rules run only with NOPASSWD sudo or the restricted allowlist.
+
+Apply mode in the TUI asks, in a masked field, for the sudo password, and with a password
+login and a change that affects SSH, for the SSH password the anti-lockout new-connection
+test needs. Both are held in an `ApplyCredentials` (whose repr hides them) for that one
+plan-and-apply flow, travel only on stdin (sudo) or to AsyncSSH (the probe connection),
+and are dropped when the flow ends; the calls that use them handle every exception, so
+the crash screen never shows them. Nothing is applied unless the plan computed just
+before applying equals the one the user approved.
 
 The TUI console shows each command line and its exit status, never command output (which
 may hold unsanitized evidence) or stdin. Server-provided text is rendered as plain text,

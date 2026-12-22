@@ -45,12 +45,14 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   undo only what changed).
 - Done: `mount_options` handler (remount `/tmp` or `/dev/shm` and edit its existing
   `/etc/fstab` entry; blocked when the path is not a separate mount or has no entry).
-- Next: the lab suite on a systemd host (Fedora/Debian) and a full VM, then TUI wiring.
+- Next: the lab suite on a systemd host (Fedora/Debian) and a full VM.
 
 ## Phase 4 — TUI and release
 
 - Textual interface with the alexei-it theme: connection screen (key, agent or password,
   jump host, recent servers, inventory import) and audit screen (score, categories, rule
   table, live console, rule detail, report export, sudoers allowlist, fix plan preview).
-- Remaining: batch inventory audits in the TUI, sudo password prompt, wiring the fix plan
-  to apply mode (phase 3), CI on Linux/macOS/Windows and packaging.
+- Done: apply mode in the TUI (sudo and SSH password prompts for the flow, simulation,
+  plan with diffs, apply only the approved plan, run record and result).
+- Remaining: undo and run history in the TUI, batch inventory audits, CI on
+  Linux/macOS/Windows and packaging.

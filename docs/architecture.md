@@ -54,8 +54,25 @@ not the CLI.
   open connection is reused for re-audits and profile changes.
 
 `ConsoleExecutor` wraps the connection and reports each command line and exit status to
-the console; output and stdin are never passed on. Rule selection and the fix plan are a
-preview: apply mode is CLI-only for now, so "Aplicar" and "Simular" stay disabled. Reports and
+the console; output and stdin are never passed on, so every write apply mode makes shows up
+there too.
+
+Apply mode in the TUI calls the same `remediate` as `egida apply ssh`, on the open
+connection (`AuditSession.plan` and `AuditSession.apply`):
+
+1. The user marks failing rules; "Simular" (`d`) or "Plan de fixes" (`a`) first asks, in
+   `ApplyAuthDialog`, for the sudo password (unless the login is root) and, with a password
+   login and a rule that affects SSH, for the SSH password the new-connection test needs.
+   Both live in an `ApplyCredentials` for this one flow; the session never keeps them.
+2. The plan is computed on the host with full sudo and nothing is written. `PlanDialog`
+   shows each change, its status, notes and diff as plain text; the simulation has no
+   apply button.
+3. "Aplicar" plans again and applies only if the new plan equals the approved one
+   (`plan_signature`); otherwise nothing is applied and the new plan is shown for review.
+4. The run is recorded where the CLI records it (`runs/<host>/<run id>/`), the result and
+   the undo command are shown, and the rules are audited again.
+
+Undo stays in the CLI (`egida apply undo`). Reports and
 the sudoers allowlist are written from dialogs, relative to the working directory. Recent
 servers (host, user, port, OS, last audit, score; no credentials or key paths) are kept in
 `recent-servers.json` next to EGIDA's `known_hosts`.
