@@ -1,14 +1,16 @@
 name: Release
 
 # A tag vX.Y.Z builds the sdist, the wheel and standalone binaries, and publishes them
-# as a GitHub Release. Pull requests that touch packaging build everything without
-# publishing, so a broken release is caught before the tag.
+# as a GitHub Release. The release goes out with the Linux and Windows binaries; the
+# macOS one is added when its runner finishes. Pull requests that touch packaging build
+# everything without publishing, so a broken release is caught before the tag.
 on:
   push:
     tags: ["v*"]
   pull_request:
     paths:
       - ".github/workflows/release.yml"
+      - ".github/actions/**"
       - "packaging/**"
       - "pyproject.toml"
 
@@ -63,46 +65,28 @@ jobs:
           # The oldest supported runner: the binary needs this glibc or newer.
           - os: ubuntu-22.04
             asset: linux-x86_64
-            exe: egida
-          - os: macos-latest
-            asset: macos-arm64
-            exe: egida
           - os: windows-latest
             asset: windows-x86_64
-            exe: egida.exe
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/binary
         with:
-          python-version: "3.12"
-      - run: python -m pip install . "pyinstaller>=6.0"
-      - run: pyinstaller packaging/egida.spec --noconfirm
-      - name: Smoke-test the binary outside the checkout
-        shell: bash
-        env:
-          VERSION: ${{ needs.dist.outputs.version }}
-        run: |
-          binary="$PWD/dist/${{ matrix.exe }}"
-          cd "$RUNNER_TEMP"
-          # tr: the Windows binary ends its lines with \r\n.
-          test "$("$binary" version | tr -d '\r')" = "$VERSION"
-          "$binary" rules list > rules.txt
-          grep -q "ssh\." rules.txt
-          "$binary" rules show kernel.aslr-enabled > rule.json
-          python -c "import json; assert json.load(open('rule.json'))['id'] == 'kernel.aslr-enabled'"
-      - name: Name the binary after its version and platform
-        shell: bash
-        env:
-          VERSION: ${{ needs.dist.outputs.version }}
-        run: |
-          mkdir release
-          suffix=""
-          if [ "${{ matrix.exe }}" = "egida.exe" ]; then suffix=".exe"; fi
-          cp "dist/${{ matrix.exe }}" "release/egida-$VERSION-${{ matrix.asset }}$suffix"
-      - uses: actions/upload-artifact@v4
+          asset: ${{ matrix.asset }}
+          version: ${{ needs.dist.outputs.version }}
+
+  # macOS runners can wait a long time for capacity, or be cancelled without one, so
+  # the release does not wait for this binary: publish-macos adds it when it is ready.
+  # If it is cancelled, re-run the failed jobs.
+  binary-macos:
+    name: Binary (macos-arm64)
+    needs: dist
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/binary
         with:
-          name: binary-${{ matrix.asset }}
-          path: release/
+          asset: macos-arm64
+          version: ${{ needs.dist.outputs.version }}
 
   publish:
     name: GitHub Release
@@ -114,8 +98,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: dist
           path: assets
-          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-linux-x86_64
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-windows-x86_64
+          path: assets
       - name: Checksums
         working-directory: assets
         run: sha256sum * > SHA256SUMS
@@ -129,3 +121,27 @@ jobs:
             --title "EGIDA $TAG" \
             --generate-notes \
             --verify-tag
+
+  publish-macos:
+    name: Add the macOS binary to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish, binary-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-macos-arm64
+          path: macos
+      - name: Upload it and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          # Replace any line from an earlier attempt, so re-runs stay idempotent.
+          grep -v -- "-macos-arm64$" SHA256SUMS > SHA256SUMS.new || true
+          (cd macos && sha256sum *) >> SHA256SUMS.new
+          sort -k2 SHA256SUMS.new > SHA256SUMS
+          gh release upload "$TAG" macos/* SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

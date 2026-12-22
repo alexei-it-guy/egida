@@ -1,0 +1,53 @@
+name: Standalone binary
+description: >
+  Build the PyInstaller binary, smoke-test it outside the checkout and upload it as the
+  artifact binary-<asset>, named egida-<version>-<asset>[.exe]. Run after actions/checkout.
+
+inputs:
+  asset:
+    description: Platform part of the file name, such as linux-x86_64.
+    required: true
+  version:
+    description: Package version the binary must report.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: python -m pip install . "pyinstaller>=6.0"
+    - shell: bash
+      run: pyinstaller packaging/egida.spec --noconfirm
+    - name: Smoke-test the binary outside the checkout
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        binary="$PWD/dist/egida"
+        if [ "$RUNNER_OS" = "Windows" ]; then binary="$binary.exe"; fi
+        cd "$RUNNER_TEMP"
+        # tr: the Windows binary ends its lines with \r\n.
+        test "$("$binary" version | tr -d '\r')" = "$VERSION"
+        "$binary" rules list > rules.txt
+        grep -q "ssh\." rules.txt
+        "$binary" rules show kernel.aslr-enabled > rule.json
+        python -c "import json; assert json.load(open('rule.json'))['id'] == 'kernel.aslr-enabled'"
+    - name: Name the binary after its version and platform
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ASSET: ${{ inputs.asset }}
+      run: |
+        mkdir release
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          cp dist/egida.exe "release/egida-$VERSION-$ASSET.exe"
+        else
+          cp dist/egida "release/egida-$VERSION-$ASSET"
+        fi
+    - uses: actions/upload-artifact@v4
+      with:
+        name: binary-${{ inputs.asset }}
+        path: release/

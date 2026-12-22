@@ -39,12 +39,18 @@ git tag v0.2.0 && git push origin v0.2.0
 `.github/workflows/release.yml` then:
 - builds the sdist and wheel, installs the wheel clean and checks that the tag matches
   `egida version`;
-- builds a PyInstaller binary (`packaging/egida.spec`) on Linux (Ubuntu 22.04, for an
-  older glibc), macOS arm64 and Windows, and runs each one outside the checkout;
-- publishes everything with `SHA256SUMS` as a GitHub Release with generated notes.
+- builds a PyInstaller binary (`packaging/egida.spec`, steps in
+  `.github/actions/binary`) on Linux (Ubuntu 22.04, for an older glibc), macOS arm64 and
+  Windows, and runs each one outside the checkout;
+- publishes the wheel, the sdist, the Linux and Windows binaries and `SHA256SUMS` as a
+  GitHub Release with generated notes, without waiting for macOS;
+- adds the macOS binary and its checksum to that release once its runner finishes.
+  macOS runners can queue for a long time or be cancelled for lack of capacity: then
+  re-run the failed jobs (`gh run rerun <run id> --failed`); the upload replaces any
+  earlier macOS file and line.
 
-Pull requests that touch `packaging/`, `pyproject.toml` or the workflow run the same
-builds without publishing. To build the binary locally:
+Pull requests that touch `packaging/`, `pyproject.toml`, `.github/actions/` or the
+workflow run the same builds without publishing. To build the binary locally:
 `pip install -e ".[dev]" && pyinstaller packaging/egida.spec` (output in `dist/`).
 
 ## System tests on lab hosts
