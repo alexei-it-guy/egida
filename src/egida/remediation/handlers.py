@@ -478,8 +478,8 @@ class ServiceStateHandler:
 
     @staticmethod
     async def _systemd(ctx: FixContext, service: ops.Service) -> _ServiceSteps:
-        steps: list[Step] = []
-        undo: list[Step] = []
+        to_disable: list[str] = []
+        to_stop: list[str] = []
         lines: list[str] = []
         for unit in service.systemd:
             # A missing unit prints "not-found", or nothing on older systemd.
@@ -491,17 +491,24 @@ class ServiceStateHandler:
             # Only "enabled" is disabled: static and masked units stay as they are.
             disable = enabled == "enabled"
             if disable:
-                steps.append(Step(command=ops.operation("systemctl", "disable", unit)))
-                undo.append(Step(command=ops.operation("systemctl", "enable", unit)))
+                to_disable.append(unit)
             if running:
-                steps.append(Step(command=ops.operation("systemctl", "stop", unit)))
-                undo.append(Step(command=ops.operation("systemctl", "start", unit)))
+                to_stop.append(unit)
             after = f"{'disabled' if disable else enabled}, {'inactive' if running else active}"
             lines.append(f"{unit}: {enabled}, {active} -> {after}")
         if not lines:
             raise FixError(f"no {service.systemd[-1]} unit on this host")
-        # Undo starts the service before its sockets, the reverse of the stop order.
-        return _ServiceSteps(steps, list(reversed(undo)), lines)
+        # One command per verb: systemd stops a service and its sockets in one transaction,
+        # so neither restarts the other (a socket stopped alone gets its job cancelled).
+        steps: list[Step] = []
+        undo: list[Step] = []
+        if to_disable:
+            steps.append(Step(command=ops.operation("systemctl", "disable", *to_disable)))
+            undo.append(Step(command=ops.operation("systemctl", "enable", *to_disable)))
+        if to_stop:
+            steps.append(Step(command=ops.operation("systemctl", "stop", *to_stop)))
+            undo.insert(0, Step(command=ops.operation("systemctl", "start", *to_stop)))
+        return _ServiceSteps(steps, undo, lines)
 
     @staticmethod
     async def _openrc(ctx: FixContext, service: ops.Service) -> _ServiceSteps:

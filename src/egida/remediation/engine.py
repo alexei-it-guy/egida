@@ -210,8 +210,7 @@ def check_undo_steps(run: ApplyRun) -> None:
                 change.fix_type == "mount_options" and step.command.endswith(f" {change.target}")
             ):
                 raise ValueError(f"manifest step remounts another path: {step.command}")
-            unit = ops.service_unit(step.command)
-            if unit is not None and unit not in units:
+            if not set(ops.service_units(step.command)) <= units:
                 raise ValueError(f"manifest step changes another service: {step.command}")
 
 

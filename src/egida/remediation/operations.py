@@ -48,6 +48,7 @@ SERVICES: dict[str, Service] = {
     "cups": Service(("cups.socket", "cups.path", "cups.service"), "cupsd"),
     "rpcbind": Service(("rpcbind.socket", "rpcbind.service"), "rpcbind"),
 }
+MAX_SERVICE_UNITS = max(len(service.systemd) for service in SERVICES.values())
 _SYSTEMD_UNITS = frozenset(unit for service in SERVICES.values() for unit in service.systemd)
 _OPENRC_SERVICES = frozenset(service.openrc for service in SERVICES.values())
 _RUNLEVEL = re.compile(r"[a-z][a-z0-9_-]*")
@@ -160,11 +161,19 @@ OPERATIONS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec("systemctl reload {ssh_unit}", "reload sshd; open sessions stay"),
     CommandSpec("rc-service sshd reload", "reload sshd on OpenRC"),
-    # service_state: stop and disable a listed service, and the reverse for undo.
-    CommandSpec("systemctl stop {service_unit}", "stop a listed unit"),
-    CommandSpec("systemctl disable {service_unit}", "disable a listed unit"),
-    CommandSpec("systemctl start {service_unit}", "start a listed unit again (undo)"),
-    CommandSpec("systemctl enable {service_unit}", "enable a listed unit again (undo)"),
+    # service_state: stop and disable a listed service, and the reverse for undo. All the
+    # units of one service go in one command, so systemd runs them as one transaction: a
+    # socket stopped on its own while its service runs gets its job cancelled.
+    *(
+        CommandSpec(f"systemctl {verb} " + " ".join(["{service_unit}"] * count), description)
+        for verb, description in (
+            ("stop", "stop listed units"),
+            ("disable", "disable listed units"),
+            ("start", "start listed units again (undo)"),
+            ("enable", "enable listed units again (undo)"),
+        )
+        for count in range(1, MAX_SERVICE_UNITS + 1)
+    ),
     CommandSpec("rc-service {openrc_service} stop", "stop a listed OpenRC service"),
     CommandSpec("rc-service {openrc_service} start", "start a listed OpenRC service (undo)"),
     CommandSpec("rc-update del {openrc_service} {runlevel}", "remove it from a runlevel"),
@@ -194,17 +203,17 @@ def is_allowed(command: str) -> bool:
     return match(command) is not None
 
 
-def service_unit(command: str) -> str | None:
-    """The unit or OpenRC service a start/stop/enable/disable operation acts on."""
+def service_units(command: str) -> list[str]:
+    """The units or OpenRC service a start/stop/enable/disable operation acts on."""
     argv = command.split()
     match argv:
-        case ["systemctl", "stop" | "disable" | "start" | "enable", unit]:
-            return unit
+        case ["systemctl", "stop" | "disable" | "start" | "enable", *units]:
+            return units
         case ["rc-service", name, "stop" | "start"]:
-            return name
+            return [name]
         case ["rc-update", "del" | "add", name, _runlevel]:
-            return name
-    return None
+            return [name]
+    return []
 
 
 def operation(*argv: str) -> str:

@@ -126,6 +126,33 @@ class FakeLinux(Executor):
             for command in script[-1].split(" && "):
                 self._program(shlex.split(command), None)
 
+    def _systemctl(self, verb: str, names: list[str]) -> ExecutionResult:
+        """One systemctl transaction over ``names``, as systemd orders it."""
+        missing = [name for name in names if name not in self.units]
+        if self.init != "systemd" or missing or not names:
+            return _error(f"Failed to {verb} {' '.join(missing)}: Unit not loaded.", 5)
+        units = [self.units[name] for name in names]
+        if verb in {"enable", "disable"}:
+            for unit in units:
+                if unit.enabled in {"enabled", "disabled"}:
+                    unit.enabled = "enabled" if verb == "enable" else "disabled"
+            return _ok()
+        if verb == "stop":
+            for name in names:
+                service = self.units.get(name.removesuffix(".socket") + ".service")
+                # Like avahi on Debian: a socket stopped alone while its service runs.
+                if name.endswith(".socket") and service and service.active:
+                    if name.removesuffix(".socket") + ".service" not in names:
+                        return _error(f"Job for {name} canceled.")
+        for unit in units:
+            unit.active = verb == "start"
+        for name in names:
+            socket = self.units.get(name.removesuffix(".service") + ".socket")
+            # A live socket starts its service again on the next connection.
+            if verb == "stop" and socket is not None and socket.active:
+                self.units[name].active = True
+        return _ok()
+
     def sshd_t(self) -> dict[str, str]:
         return effective_sshd(self.files[SSHD_CONFIG].content)
 
@@ -196,16 +223,8 @@ class FakeLinux(Executor):
                     return _error(f"Failed to get unit file state for {unit}: No such file")
                 code = 0 if found.enabled in {"enabled", "static"} else 1
                 return ExecutionResult(command="", stdout=found.enabled + "\n", return_code=code)
-            case ["systemctl", "stop" | "start" | "disable" | "enable" as verb, unit]:
-                if self.init != "systemd" or (found := self.units.get(unit)) is None:
-                    return _error(f"Failed to {verb} {unit}: Unit {unit} not loaded.", 5)
-                if verb in {"stop", "start"}:
-                    socket = self.units.get(unit.removesuffix(".service") + ".socket")
-                    # A live socket starts its service again on the next connection.
-                    found.active = verb == "start" or (socket is not None and socket.active)
-                elif found.enabled in {"enabled", "disabled"}:
-                    found.enabled = "enabled" if verb == "enable" else "disabled"
-                return _ok()
+            case ["systemctl", "stop" | "start" | "disable" | "enable" as verb, *names]:
+                return self._systemctl(verb, names)
             case ["rc-update", "show"] if self.init == "openrc":
                 lines = [
                     f"{name:>20} | {' '.join(unit.runlevels)}"
