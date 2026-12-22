@@ -449,6 +449,105 @@ class SshdOptionHandler:
         return prepared
 
 
+#: ``systemctl is-active`` states of a unit that is running or about to.
+_RUNNING = frozenset({"active", "activating", "reloading"})
+
+
+@dataclass
+class _ServiceSteps:
+    steps: list[Step]
+    undo: list[Step]
+    #: One line per unit: its state now and after the fix.
+    lines: list[str]
+
+
+class ServiceStateHandler:
+    """Stop and disable a service from :data:`operations.SERVICES`, undoing only what changed."""
+
+    fix_type = "service_state"
+
+    @staticmethod
+    def _params(change: PlannedChange) -> tuple[str, ops.Service]:
+        name, state = _text(change.params, "unit"), _text(change.params, "state")
+        service = ops.SERVICES.get(name)
+        if service is None:
+            raise FixError(f"{name} is not a service EGIDA may stop")
+        if state != "disabled":
+            raise FixError(f"unsupported service state: {state} (only disabled)")
+        return name, service
+
+    @staticmethod
+    async def _systemd(ctx: FixContext, service: ops.Service) -> _ServiceSteps:
+        steps: list[Step] = []
+        undo: list[Step] = []
+        lines: list[str] = []
+        for unit in service.systemd:
+            # A missing unit prints "not-found", or nothing on older systemd.
+            enabled = ((await ctx.read(f"systemctl is-enabled {unit}")).stdout.split() or [""])[0]
+            if enabled in {"", "not-found"}:
+                continue
+            active = ((await ctx.read(f"systemctl is-active {unit}")).stdout.split() or [""])[0]
+            running = active in _RUNNING
+            # Only "enabled" is disabled: static and masked units stay as they are.
+            disable = enabled == "enabled"
+            if disable:
+                steps.append(Step(command=ops.operation("systemctl", "disable", unit)))
+                undo.append(Step(command=ops.operation("systemctl", "enable", unit)))
+            if running:
+                steps.append(Step(command=ops.operation("systemctl", "stop", unit)))
+                undo.append(Step(command=ops.operation("systemctl", "start", unit)))
+            after = f"{'disabled' if disable else enabled}, {'inactive' if running else active}"
+            lines.append(f"{unit}: {enabled}, {active} -> {after}")
+        if not lines:
+            raise FixError(f"no {service.systemd[-1]} unit on this host")
+        # Undo starts the service before its sockets, the reverse of the stop order.
+        return _ServiceSteps(steps, list(reversed(undo)), lines)
+
+    @staticmethod
+    async def _openrc(ctx: FixContext, service: ops.Service) -> _ServiceSteps:
+        name = service.openrc
+        runlevels: list[str] = []
+        for line in (await ctx.read("rc-update show")).stdout.splitlines():
+            left, separator, right = line.partition("|")
+            if separator and left.strip() == name:
+                runlevels = right.split()
+        status = await ctx.read(f"rc-service {name} status")
+        if "does not exist" in status.stderr + status.stdout:
+            raise FixError(f"no {name} service on this host")
+        running = "started" in status.stdout
+        steps = [Step(command=ops.operation("rc-update", "del", name, rl)) for rl in runlevels]
+        undo = [Step(command=ops.operation("rc-update", "add", name, rl)) for rl in runlevels]
+        if running:
+            steps.append(Step(command=ops.operation("rc-service", name, "stop")))
+            undo.insert(0, Step(command=ops.operation("rc-service", name, "start")))
+        levels = " ".join(runlevels) or "no runlevel"
+        state = "started" if running else "stopped"
+        return _ServiceSteps(steps, undo, [f"{name}: {levels}, {state} -> no runlevel, stopped"])
+
+    async def _steps(self, ctx: FixContext, service: ops.Service) -> _ServiceSteps:
+        if ctx.facts.init_system == "systemd":
+            return await self._systemd(ctx, service)
+        if ctx.facts.init_system == "openrc":
+            return await self._openrc(ctx, service)
+        raise FixError(f"cannot manage services with init system {ctx.facts.init_system}")
+
+    async def plan(self, ctx: FixContext, change: PlannedChange) -> PlannedChange:
+        name, service = self._params(change)
+        found = await self._steps(ctx, service)
+        return change.model_copy(
+            update={
+                "target": name,
+                "diff": "\n".join(found.lines) + "\n",
+                "status": ChangeStatus.READY if found.steps else ChangeStatus.NOOP,
+            }
+        )
+
+    async def prepare(self, ctx: FixContext, change: PlannedChange) -> Prepared:
+        _name, service = self._params(change)
+        found = await self._steps(ctx, service)
+        return Prepared(steps=found.steps, undo=found.undo)
+
+
 HANDLERS: dict[str, FixHandler] = {
     handler.fix_type: handler
     for handler in (
@@ -456,5 +555,6 @@ HANDLERS: dict[str, FixHandler] = {
         SysctlHandler(),
         LoginDefsHandler(),
         SshdOptionHandler(),
+        ServiceStateHandler(),
     )
 }

@@ -136,11 +136,19 @@ templates with typed placeholders:
 | `sysctl` | `/etc/sysctl.d/99-zz-egida-hardening.conf` (sorted after the distribution's files) and `sysctl -w` | restore or remove the file, `sysctl -w` the old value |
 | `login_defs` | `/etc/login.defs` | restore the backup |
 | `sshd_option` | EGIDA's block at the top of `/etc/ssh/sshd_config`, guarded (below) | restore the backup and reload, guarded |
+| `service_state` | `systemctl disable`/`stop` per unit, sockets and paths before the service; OpenRC `rc-update del` per runlevel and `rc-service stop` | enable and start only the units it changed, re-add the runlevels |
 
 Files are rewritten through a staging copy (`cp -a` keeps owner, mode and SELinux
 context, `tee` fills it from stdin, `mv -f` replaces the target), and backed up first into
-`/var/backups/egida/<run id>/` (0700). `service_state` and `mount_options` have no handler
-yet and are listed as unsupported.
+`/var/backups/egida/<run id>/` (0700). `mount_options` has no handler yet and is listed as
+unsupported.
+
+`service_state` acts only on the services in `operations.SERVICES` (avahi-daemon, cups,
+rpcbind), with their systemd units and OpenRC name fixed in code: a rule can name a
+service but never a unit, so sshd, networking or logging can never be stopped. Only
+`enabled` units are disabled (static and masked ones are left as they are), and the
+manifest check refuses an undo step that starts or enables a unit outside the change's
+own service.
 
 ### Anti-lockout (`remediation/lockout.py`)
 
