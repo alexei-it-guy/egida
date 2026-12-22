@@ -28,6 +28,13 @@ egida = "egida.main:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/egida"]
 
+# The catalogue, profiles and report template travel inside the wheel, under the
+# layout find_project_root expects.
+[tool.hatch.build.targets.wheel.force-include]
+"data/rules" = "egida/_data/data/rules"
+"profiles" = "egida/_data/profiles"
+"templates" = "egida/_data/templates"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
