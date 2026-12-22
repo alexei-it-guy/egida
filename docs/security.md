@@ -53,7 +53,9 @@ Agent forwarding is never requested, `--no-agent` disables agent keys, and `~/.s
 is not read implicitly. A ProxyJump host is verified against the same store.
 
 Before a TUI SSH audit, EGIDA probes the target (and ProxyJump, when configured) without
-offering credentials. For a genuinely unknown key, the TUI displays its SHA256 fingerprint
+offering credentials. When keys are already stored for the host, the probe asks only for
+those key types, as a real connection does, so a server with several host keys (Ed25519,
+ECDSA, RSA) is not mistaken for one whose key changed. For a genuinely unknown key, the TUI displays its SHA256 fingerprint
 and requires explicit acceptance before saving it. Verify the fingerprint through a trusted
 channel before accepting. A changed or revoked key is rejected and never replaced
 automatically; the user must select a separate trust file or explicitly update the stored
