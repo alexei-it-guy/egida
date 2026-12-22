@@ -283,7 +283,8 @@ def audit_inventory(
         typer.echo("\n".join(summary.table()))
     elif output == "json":
         reports = [outcome.report for outcome in summary.outcomes if outcome.report]
-        print("[" + ", ".join(item.model_dump_json(indent=2) for item in reports) + "]")
+        # typer.echo, not Rich: Rich wraps long lines and reads [brackets] as markup.
+        typer.echo("[" + ", ".join(item.model_dump_json(indent=2) for item in reports) + "]")
         typer.echo("\n".join(summary.table()), err=True)
     else:
         for outcome in summary.outcomes:
@@ -387,7 +388,7 @@ def _run_audit(
             raise typer.BadParameter("text output cannot be written to a report file")
         print(f"Report written to {report_path}")
     elif output == "json":
-        print(report.model_dump_json(indent=2))
+        typer.echo(report.model_dump_json(indent=2))
     else:
         _print_summary(report)
         for result in results:
@@ -447,7 +448,7 @@ def rules_show(rule_id: str) -> None:
     rule = next((item for item in load_rules(root / "data" / "rules") if item.id == rule_id), None)
     if rule is None:
         raise typer.BadParameter(f"unknown rule: {rule_id}")
-    print(rule.model_dump_json(indent=2))
+    typer.echo(rule.model_dump_json(indent=2))
 
 
 @privileges_app.command("sudoers")

@@ -136,7 +136,10 @@ def test_a_check_error_on_one_host_exits_2(monkeypatch: Any, tmp_path: Path) -> 
 def test_json_on_stdout_stays_a_parseable_list(monkeypatch: Any, tmp_path: Path) -> None:
     _cli(monkeypatch, {"web01": _aslr("2"), "web02": _aslr("2"), "web03": None})
 
-    result = CliRunner().invoke(app, ["audit", "inventory", str(_inventory(tmp_path))])
+    # A narrow terminal must not wrap the JSON (Rich would, inside strings).
+    result = CliRunner().invoke(
+        app, ["audit", "inventory", str(_inventory(tmp_path))], env={"COLUMNS": "40"}
+    )
 
     reports = json.loads(result.stdout)
     assert [item["target"]["host"] for item in reports] == ["web01", "web02"]
@@ -220,3 +223,12 @@ def test_report_names_are_distinct_and_safe() -> None:
     assert names[:3] == ["a@web01.json", "a@WEB01-2.json", "a@fe80__1_2222.json"]
     assert "/" not in names[3] and ".." not in names[3]
     assert len({name.lower() for name in names}) == len(names)
+
+
+def test_rules_show_prints_json_that_survives_a_narrow_terminal() -> None:
+    result = CliRunner().invoke(
+        app, ["rules", "show", "kernel.aslr-enabled"], env={"COLUMNS": "30"}
+    )
+
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["id"] == "kernel.aslr-enabled"
