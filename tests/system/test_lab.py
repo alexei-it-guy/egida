@@ -17,6 +17,7 @@ from egida.core.orchestrator import run_audit
 from egida.execution.base import Executor
 from egida.remediation import operations as ops
 from egida.remediation.artifacts import RunRecorder, load_manifest
+from egida.remediation.handlers import live_mount_options
 from egida.remediation.lockout import LockoutError, Reconnect, ssh_unit
 from egida.remediation.models import ChangeStatus
 from egida.remediation.session import Login, authorized_context, remediate, undo
@@ -38,6 +39,8 @@ REVERSIBLE = [
     "ssh.x11-forwarding-disabled",
     "services.avahi-disabled",
     "services.cups-disabled",
+    "filesystem.tmp-nosuid-nodev",
+    "filesystem.dev-shm-nosuid-nodev",
 ]
 SSH_RULES = ["ssh.max-auth-tries", "ssh.x11-forwarding-disabled"]
 LIVE = {ChangeStatus.APPLIED, ChangeStatus.UNDO_FAILED}
@@ -48,7 +51,7 @@ CONTAINERS = {
     "docker", "lxc", "lxc-libvirt", "openvz", "podman", "pouch", "proot", "rkt",
     "systemd-nspawn", "wsl",
 }  # fmt: skip
-FILES = [ops.SSHD_CONFIG, ops.LOGIN_DEFS, ops.SYSCTL_FILE, "/etc/crontab"]
+FILES = [ops.SSHD_CONFIG, ops.LOGIN_DEFS, ops.SYSCTL_FILE, ops.FSTAB, "/etc/crontab"]
 KERNEL = ["kernel.kptr_restrict", "kernel.dmesg_restrict", "net.ipv4.conf.all.accept_redirects"]
 
 
@@ -74,6 +77,10 @@ async def snapshot(lab: LabTarget, executor: Executor) -> dict[str, str | None]:
             state[f"{path} mode"] = mode.stdout.strip() if mode.return_code == 0 else None
         for key in KERNEL:
             state[key] = (await ctx.read(f"sysctl -n {key}")).stdout.strip()
+        mounts = (await ctx.read("cat -- /proc/mounts")).stdout
+        for path in sorted(ops.MOUNT_POINTS):
+            options = live_mount_options(mounts, path)
+            state[f"{path} mount"] = ",".join(sorted(options)) if options else None
         if ctx.facts.init_system == "openrc":
             state["rc-update"] = (await ctx.read("rc-update show")).stdout
         for service in ops.SERVICES.values():

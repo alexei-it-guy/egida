@@ -23,7 +23,12 @@ BACKUP_ROOT = "/var/backups/egida"
 SYSCTL_FILE = "/etc/sysctl.d/99-zz-egida-hardening.conf"
 LOGIN_DEFS = "/etc/login.defs"
 SSHD_CONFIG = "/etc/ssh/sshd_config"
-MANAGED_FILES = frozenset({LOGIN_DEFS, SYSCTL_FILE, SSHD_CONFIG})
+FSTAB = "/etc/fstab"
+MANAGED_FILES = frozenset({LOGIN_DEFS, SYSCTL_FILE, SSHD_CONFIG, FSTAB})
+#: Mount points a mount_options fix may remount, and the options it may add; each maps to
+#: its opposite, which only an undo uses to put back what the fix took away.
+MOUNT_POINTS = frozenset({"/tmp", "/dev/shm"})
+MOUNT_FLAGS = {"nosuid": "suid", "nodev": "dev", "noexec": "exec"}
 STAGING_SUFFIX = ".egida-new"
 
 
@@ -91,6 +96,16 @@ def _sysctl_assignment(value: str) -> bool:
     return "*" not in key and key not in ONE_WAY_SYSCTL
 
 
+def _remount_options(value: str) -> bool:
+    """``remount,`` and one or more of the listed flags or their opposites, once each."""
+    head, _, rest = value.partition(",")
+    flags = rest.split(",")
+    allowed = {*MOUNT_FLAGS, *MOUNT_FLAGS.values()}
+    return (
+        head == "remount" and bool(rest) and set(flags) <= allowed and len(set(flags)) == len(flags)
+    )
+
+
 def _full(pattern: re.Pattern[str]) -> Callable[[str], bool]:
     return lambda value: pattern.fullmatch(value) is not None
 
@@ -113,6 +128,8 @@ PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
     "service_unit": lambda value: value in _SYSTEMD_UNITS,
     "openrc_service": lambda value: value in _OPENRC_SERVICES,
     "runlevel": _full(_RUNLEVEL),
+    "remount_options": _remount_options,
+    "mount_point": lambda value: value in MOUNT_POINTS,
 }
 
 OPERATIONS: tuple[CommandSpec, ...] = (
@@ -152,12 +169,14 @@ OPERATIONS: tuple[CommandSpec, ...] = (
     CommandSpec("rc-service {openrc_service} start", "start a listed OpenRC service (undo)"),
     CommandSpec("rc-update del {openrc_service} {runlevel}", "remove it from a runlevel"),
     CommandSpec("rc-update add {openrc_service} {runlevel}", "add it back (undo)"),
+    # mount_options: change the flags of a listed mount now; /etc/fstab keeps them at boot.
+    CommandSpec("mount -o {remount_options} {mount_point}", "remount with other flags"),
 )
 
 #: Operations a recorded undo may contain; anything that arms, confirms or writes content
 #: from stdin is reserved to a live, guarded apply.
 UNDO_PROGRAMS = frozenset(
-    {"cp", "mv", "rm", "chmod", "sysctl", "systemctl", "rc-service", "rc-update"}
+    {"cp", "mv", "rm", "chmod", "sysctl", "systemctl", "rc-service", "rc-update", "mount"}
 )
 
 

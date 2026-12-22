@@ -221,9 +221,9 @@ async def test_fixes_never_loosen_a_mode_but_may_add_the_sticky_bit() -> None:
 
 async def test_rules_without_a_handler_are_listed_as_unsupported() -> None:
     rule = make_rule(
-        "x.mount",
+        "x.future",
         expect={"operator": "equals", "value": "never"},
-        fix={"type": "mount_options", "params": {"path": "/tmp", "add": ["nodev"]}},
+        fix={"type": "package_removed", "params": {"package": "telnetd"}},
     )
     no_fix = make_rule("x.nofix", expect={"operator": "equals", "value": "never"})
     host = FakeLinux(sysctl={"kernel.randomize_va_space": "2"})

@@ -43,8 +43,9 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   container (OpenRC): strict audit, apply/undo, refused new connection, real watchdog.
 - Done: `service_state` handler (systemd and OpenRC; stop and disable a listed service,
   undo only what changed).
-- Next: the lab suite on a systemd host (Fedora/Debian) and a full VM, then
-  `mount_options`, TUI wiring.
+- Done: `mount_options` handler (remount `/tmp` or `/dev/shm` and edit its existing
+  `/etc/fstab` entry; blocked when the path is not a separate mount or has no entry).
+- Next: the lab suite on a systemd host (Fedora/Debian) and a full VM, then TUI wiring.
 
 ## Phase 4 — TUI and release
 

@@ -206,6 +206,10 @@ def check_undo_steps(run: ApplyRun) -> None:
                 raise ValueError(f"manifest step changes another file: {step.command}")
             if ops.BACKUP_ROOT in step.command and run.backup_dir + "/" not in step.command:
                 raise ValueError(f"manifest step uses another run's backup: {step.command}")
+            if step.command.startswith("mount ") and not (
+                change.fix_type == "mount_options" and step.command.endswith(f" {change.target}")
+            ):
+                raise ValueError(f"manifest step remounts another path: {step.command}")
             unit = ops.service_unit(step.command)
             if unit is not None and unit not in units:
                 raise ValueError(f"manifest step changes another service: {step.command}")
