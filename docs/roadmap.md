@@ -72,5 +72,7 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
 - Done: batch inventory audits in the CLI (`egida audit inventory`): a report per host
   and an `index.json` in `--report DIR`, a summary table, the batch's worst exit code,
   one host at a time when sudo may prompt.
-- Remaining: batch audits in the TUI, and packaging (release builds, pipx, a standalone
-  binary).
+- Done: packaging. The version has a single source, and a tag `v*` publishes a GitHub
+  Release with the wheel, the sdist, PyInstaller binaries for Linux, macOS and Windows
+  (each smoke-tested) and `SHA256SUMS`; pipx install documented.
+- Remaining: batch audits in the TUI; signed binaries and PyPI publication.
