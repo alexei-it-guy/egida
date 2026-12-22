@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,12 +13,13 @@ from egida.core.exceptions import TargetConnectionError
 from egida.core.models import PrivilegeMode
 from egida.execution.base import ExecutionResult
 from egida.execution.ssh import HostKeyProbe
+from egida.remediation.artifacts import load_manifest
 from egida.remediation.models import ChangeStatus, PlannedChange
 from egida.rules.catalogue import select_rules
 from egida.tui.app import EgidaApp
 from egida.tui.audit import AuditScreen, command_line
 from egida.tui.connect import ConnectScreen
-from egida.tui.dialogs import ApplyAuthDialog, ApplyResultDialog, PlanDialog
+from egida.tui.dialogs import ApplyAuthDialog, ApplyResultDialog, PlanDialog, RunsDialog
 from egida.tui.session import (
     ApplyCredentials,
     AuditSession,
@@ -466,6 +468,147 @@ async def test_plan_dialog_with_long_diffs_fits_a_small_terminal() -> None:
         await pilot.pause()
         button = app.screen.query_one("#apply-now", Button).region
         assert button.height > 0 and button.bottom <= 24 and button.right <= 80
+
+
+async def _apply_aslr(app: EgidaApp, pilot: Pilot[None]) -> AuditScreen:
+    screen = await _mark_aslr(pilot, app)
+    await pilot.press("a")
+    await pilot.pause()
+    await _give_sudo(app, pilot)
+    assert isinstance(app.screen, PlanDialog)
+    app.screen.query_one("#apply-now", Button).press()
+    await _settle(app, pilot)
+    assert isinstance(app.screen, ApplyResultDialog)
+    return screen
+
+
+async def _give_undo_sudo(app: EgidaApp, pilot: Pilot[None]) -> None:
+    assert isinstance(app.screen, ApplyAuthDialog) and app.screen.undo
+    app.screen.query_one("#sudo-password", Input).value = "sudo-secret"
+    app.screen.query_one("#confirm", Button).press()
+    await _settle(app, pilot)
+
+
+async def test_undo_now_after_apply_restores_the_host(linux: FakeLinux, tmp_path: Path) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        screen = await _apply_aslr(app, pilot)
+        assert linux.sysctl["kernel.randomize_va_space"] == "2"
+        app.screen.query_one("#undo-now", Button).press()
+        await _settle(app, pilot)
+        await _give_undo_sudo(app, pilot)
+
+        result = app.screen
+        assert isinstance(result, ApplyResultDialog) and result.undo
+        assert [c.status for c in result.run.changes] == [ChangeStatus.ROLLED_BACK]
+        assert linux.sysctl["kernel.randomize_va_space"] == "0"
+        assert not result.query("#undo-now")
+        manifest = load_manifest(screen.session.last_run_dir / "manifest.json")  # type: ignore[operator]
+        assert manifest.applied == []  # the record says there is nothing left to undo
+
+        result.query_one("#cancel", Button).press()
+        await _settle(app, pilot)
+        aslr = screen.session.result_for("kernel.aslr-enabled")
+        assert aslr is not None and aslr.status.value == "FAIL"
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "deshacer kernel.aslr-enabled: rolled-back" in console
+        assert "sudo-secret" not in console
+
+
+async def test_undo_key_lists_this_hosts_runs_and_undoes_one(
+    linux: FakeLinux, tmp_path: Path
+) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        screen = await _apply_aslr(app, pilot)
+        app.screen.query_one("#cancel", Button).press()
+        await _settle(app, pilot)
+        assert isinstance(app.screen, AuditScreen)
+
+        await pilot.press("u")
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, RunsDialog)
+        assert [recorded.applied for recorded in dialog.runs] == [1]
+        assert "kernel.aslr-enabled" in str(dialog.query_one("#run-changes", Static).content)
+        dialog.query_one("#undo", Button).press()
+        await pilot.pause()
+        await _give_undo_sudo(app, pilot)
+        assert isinstance(app.screen, ApplyResultDialog)
+        assert linux.sysctl["kernel.randomize_va_space"] == "0"
+        app.screen.query_one("#cancel", Button).press()
+        await _settle(app, pilot)
+
+        await pilot.press("u")
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, RunsDialog)
+        assert dialog.query_one("#undo", Button).disabled  # nothing left to undo
+        assert screen.session.recorded_runs()[0].applied == 0
+
+
+async def test_undo_with_no_recorded_runs_offers_nothing(calls: _Calls, tmp_path: Path) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _connected_app(pilot, app)
+        await pilot.press("u")
+        await pilot.pause()
+        assert isinstance(app.screen, RunsDialog)
+        assert not app.screen.query("#undo")
+        assert "No hay ejecuciones" in str(app.screen.query_one(Static).content)
+
+
+async def test_undo_refuses_a_run_from_another_host_key(linux: FakeLinux, tmp_path: Path) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        screen = await _apply_aslr(app, pilot)
+        app.screen.query_one("#cancel", Button).press()
+        await _settle(app, pilot)
+        linux.host_key_fingerprint = "ssh-ed25519 SHA256:another-server"
+        screen.session.executor.host_key_fingerprint = linux.host_key_fingerprint  # type: ignore[union-attr]
+        await pilot.press("u")
+        await pilot.pause()
+        app.screen.query_one("#undo", Button).press()
+        await pilot.pause()
+        await _give_undo_sudo(app, pilot)
+        assert isinstance(app.screen, AuditScreen)
+        assert linux.sysctl["kernel.randomize_va_space"] == "2"  # nothing undone
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "No se pudo deshacer" in console and "different host key" in console
+
+
+def test_undo_needs_the_ssh_password_only_for_live_ssh_changes(tmp_path: Path) -> None:
+    from egida.remediation.models import AppliedChange, ApplyRun
+
+    def run(*ssh: bool) -> ApplyRun:
+        return ApplyRun(
+            run_id="20261222T120000Z",
+            host="web01",
+            started_at=datetime(2026, 12, 22, tzinfo=UTC),
+            backup_dir="/var/backups/egida/20261222T120000Z",
+            changes=[
+                AppliedChange(
+                    index=n,
+                    rule_id=f"x.{n}",
+                    title="x",
+                    fix_type="sshd_option" if flag else "sysctl",
+                    target="x",
+                    status=ChangeStatus.APPLIED,
+                    affects_ssh=flag,
+                )
+                for n, flag in enumerate(ssh, start=1)
+            ],
+        )
+
+    password = AuditSession(
+        ConnectionSettings(host="web01", user="admin", auth="password"), ROOT, print, tmp_path
+    )
+    agent = AuditSession(
+        ConnectionSettings(host="web01", user="admin", auth="agent"), ROOT, print, tmp_path
+    )
+    assert password.undo_needs_ssh_password(run(False, True))
+    assert not password.undo_needs_ssh_password(run(False, False))
+    assert not agent.undo_needs_ssh_password(run(True))
 
 
 async def test_simulation_shows_the_plan_and_cannot_apply(linux: FakeLinux) -> None:

@@ -53,8 +53,8 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   found that systemd cancels stopping `avahi-daemon.socket` on its own while the service
   runs; a service's units are now stopped and disabled in one `systemctl` transaction.
 - Next: run `mount_options` on a real host (Debian 13 already mounts `/tmp` and
-  `/dev/shm` nosuid,nodev), the suite on the RHEL family (Fedora, `sshd` unit, SELinux)
-  and the TUI apply flow against a lab host.
+  `/dev/shm` nosuid,nodev) and the suite on the RHEL family (Fedora, `sshd` unit,
+  SELinux).
 
 ## Phase 4 — TUI and release
 
@@ -63,5 +63,8 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
   table, live console, rule detail, report export, sudoers allowlist, fix plan preview).
 - Done: apply mode in the TUI (sudo and SSH password prompts for the flow, simulation,
   plan with diffs, apply only the approved plan, run record and result).
-- Remaining: undo and run history in the TUI, batch inventory audits, CI on
-  Linux/macOS/Windows and packaging.
+- Done: undo in the TUI: the runs recorded for the host, "Deshacer ahora" after an apply;
+  the only undo for password logins, which `egida apply undo` does not support.
+- Done: apply and undo from the TUI against the Debian 13 lab VM (password login as root;
+  `sysctl`, `login_defs`, `sshd_option` with anti-lockout, `service_state`).
+- Remaining: batch inventory audits, CI on Linux/macOS/Windows and packaging.
