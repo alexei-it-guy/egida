@@ -131,6 +131,16 @@ CHANGE_STYLE: dict[ChangeStatus, tuple[str, str]] = {
 }
 
 
+def agree(count: int, singular: str, plural: str) -> str:
+    """The word that agrees with ``count``: ``cambio`` for 1, ``cambios`` otherwise."""
+    return singular if count == 1 else plural
+
+
+def counted(count: int, singular: str, plural: str) -> str:
+    """``1 cambio``, ``2 cambios``."""
+    return f"{count} {agree(count, singular, plural)}"
+
+
 def change_text(status: ChangeStatus) -> Text:
     label, style = CHANGE_STYLE[status]
     return Text(label, style=style)

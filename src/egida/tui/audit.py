@@ -55,6 +55,7 @@ from egida.tui.theme import (
     SEVERITY_STYLE,
     brand,
     category_label,
+    counted,
     severity_text,
     status_text,
 )
@@ -447,14 +448,15 @@ class AuditScreen(Screen[None]):
         rules = [rule for rule in self.session.rules if rule.id in self.selected]
         info = Text()
         if rules:
-            info.append(f"{len(rules)} seleccionados", style=f"bold {BLUE}")
+            info.append(counted(len(rules), "seleccionada", "seleccionadas"), style=f"bold {BLUE}")
             for severity, (label, style) in SEVERITY_STYLE.items():
                 count = sum(1 for rule in rules if rule.severity == severity)
                 if count:
                     info.append(f"  {count} {label.lower()}", style=style)
             ssh = sum(1 for rule in rules if rule.flags.get("affects_ssh"))
             if ssh:
-                info.append(f"  ·  {ssh} afectan al acceso SSH", style=ORANGE)
+                affects = counted(ssh, "afecta", "afectan")
+                info.append(f"  ·  {affects} al acceso SSH", style=ORANGE)
         else:
             info.append("Marca con espacio las reglas en FALLA para planificar fixes", style="dim")
         self.query_one("#selinfo", Static).update(info)
@@ -663,7 +665,8 @@ class AuditScreen(Screen[None]):
         self._set_step("Aplicar")
         ready = sum(change.status == ChangeStatus.READY for change in approved)
         try:
-            self._info(f"Aplicando {ready} cambios con copia de seguridad y verificación…", GOLD)
+            changes = counted(ready, "cambio", "cambios")
+            self._info(f"Aplicando {changes} con copia de seguridad y verificación…", GOLD)
             session = await self.session.apply(rules, approved, credentials)
         except Exception as exc:  # noqa: BLE001 - report and keep the session usable
             self._apply_failed("El modo aplicar se detuvo", exc)
@@ -728,7 +731,8 @@ class AuditScreen(Screen[None]):
         acted = {change.index for change in recorded.run.applied}
         self._set_busy(True)
         try:
-            self._info(f"Deshaciendo {recorded.applied} cambios de {recorded.run.run_id}…", GOLD)
+            changes = counted(recorded.applied, "cambio", "cambios")
+            self._info(f"Deshaciendo {changes} de {recorded.run.run_id}…", GOLD)
             undone = await self.session.undo(recorded, credentials)
         except Exception as exc:  # noqa: BLE001 - report and keep the session usable
             self._apply_failed("No se pudo deshacer", exc)

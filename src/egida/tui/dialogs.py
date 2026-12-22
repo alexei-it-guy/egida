@@ -17,7 +17,7 @@ from egida.reporting.html import write_html
 from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
 from egida.tui.session import ApplyCredentials, RecordedRun
-from egida.tui.theme import GOLD, GREEN_T, ORANGE, RED, change_text
+from egida.tui.theme import GOLD, GREEN_T, ORANGE, RED, agree, change_text, counted
 
 REPORT_FORMATS = (("JSON", "json"), ("Markdown", "md"), ("HTML", "html"))
 
@@ -386,7 +386,8 @@ class PlanDialog(_Dialog[bool]):
         ready = self.ready
         ssh = [change for change in ready if change.affects_ssh]
         summary = Text()
-        summary.append(f"{len(ready)} de {len(self.plan)} cambios listos", style="bold")
+        noun = agree(len(self.plan), "cambio listo", "cambios listos")
+        summary.append(f"{len(ready)} de {len(self.plan)} {noun}", style="bold")
         summary.append(f" en {self.target_label}.\n")
         summary.append("✔ ", style=GREEN_T)
         summary.append(
@@ -396,7 +397,8 @@ class PlanDialog(_Dialog[bool]):
         if ssh:
             summary.append("\n⚠ ", style=ORANGE)
             summary.append(
-                f"{len(ssh)} afectan al acceso SSH: sshd -t, temporizador de rollback en el "
+                f"{counted(len(ssh), 'afecta', 'afectan')} al acceso SSH: sshd -t, "
+                "temporizador de rollback en el "
                 "servidor y prueba de nueva conexión antes de confirmar."
             )
         with Vertical(classes="dialog", id="plan-dialog"):
@@ -408,7 +410,7 @@ class PlanDialog(_Dialog[bool]):
                 yield Button("Cerrar", id="cancel", variant="default")
                 if not self.simulate:
                     yield Button(
-                        f"Aplicar {len(ready)} cambios",
+                        f"Aplicar {counted(len(ready), 'cambio', 'cambios')}",
                         id="apply-now",
                         variant="success",
                         disabled=not ready,
@@ -417,14 +419,16 @@ class PlanDialog(_Dialog[bool]):
     def on_mount(self) -> None:
         super().on_mount()
         table = self.query_one("#plan", DataTable)
-        table.add_columns("#", "Regla", "Estado", "Objetivo", "Acceso SSH")
+        # The target goes last: when the table is wider than the dialog, only its end is cut,
+        # and the full target is in the details below.
+        table.add_columns("#", "Regla", "Estado", "SSH", "Objetivo")
         for change in self.plan:
             table.add_row(
                 str(change.index),
                 Text(change.rule_id),
                 change_text(change.status),
-                Text(change.target or "—", overflow="ellipsis", no_wrap=True),
                 Text("anti-bloqueo", style=ORANGE) if change.affects_ssh else Text("no", "dim"),
+                Text(change.target or "—", overflow="ellipsis", no_wrap=True),
             )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
