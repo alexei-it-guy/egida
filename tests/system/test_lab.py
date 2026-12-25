@@ -146,6 +146,7 @@ async def test_strict_audit_has_no_engine_errors(lab: LabTarget) -> None:
             privilege_mode=PrivilegeMode.SUDO_ON_DEMAND,
             authorize=True,
             prompt=lab.password is not None,
+            password_reader=lab.reader,
         )
     errors = [f"{r.rule_id}: {r.error}" for r in report.results if r.status == ResultStatus.ERROR]
     assert not errors, "\n".join(errors)
