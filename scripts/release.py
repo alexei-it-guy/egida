@@ -102,32 +102,36 @@ def linux_dist_and_binary(wsl: Wsl, tar: bytes, version: str, out: Path) -> None
     wsl.bash(
         f"""venv="$HOME/{WSL_DIR}/linux-bin-py{BUILD_PYTHON}"
 [ -x "$venv/bin/python" ] || uv venv --quiet --python {BUILD_PYTHON} "$venv"
+# Outside the tree: uv build writes a .gitignore into its output folder, and anything
+# inside the tree would end up in the sdist.
+out="$HOME/{WSL_DIR}/release-out"
+rm -rf "$out"
 cd release
-uv build --quiet --python {BUILD_PYTHON} --out-dir release-out
+uv build --quiet --python {BUILD_PYTHON} --out-dir "$out"
 # The wheel in a clean environment, run outside the tree: its version and catalogue.
 clean="$(mktemp -d)"
 uv venv --quiet --python {BUILD_PYTHON} "$clean/venv"
-uv pip install --quiet --python "$clean/venv/bin/python" release-out/*.whl
+uv pip install --quiet --python "$clean/venv/bin/python" "$out"/*.whl
 (cd "$clean" && test "$(venv/bin/egida version)" = "{version}" \\
   && venv/bin/egida rules list | grep -q "ssh\\.")
 rm -rf "$clean"
 uv pip install --quiet --python "$venv/bin/python" --reinstall-package egida . "pyinstaller>=6.0"
 "$venv/bin/pyinstaller" packaging/egida.spec --noconfirm
-cp dist/egida "release-out/{asset}"
+cp dist/egida "$out/{asset}"
 # The binary action's smoke test.
-here="$PWD"; cd "$(mktemp -d)"
-test "$("$here/release-out/{asset}" version)" = "{version}"
-"$here/release-out/{asset}" rules list | grep -q "ssh\\."
-"$here/release-out/{asset}" rules show kernel.aslr-enabled | grep -q '"kernel.aslr-enabled"'
-cd "$here"; ls release-out
+cd "$(mktemp -d)"
+test "$("$out/{asset}" version)" = "{version}"
+"$out/{asset}" rules list | grep -q "ssh\\."
+"$out/{asset}" rules show kernel.aslr-enabled | grep -q '"kernel.aslr-enabled"'
+ls "$out"
 """
     )
-    names = wsl.bash("ls release/release-out\n", capture=True).decode().split()
+    names = wsl.bash("ls release-out\n", capture=True).decode().split()
     expected = {f"egida-{version}.tar.gz", f"egida-{version}-py3-none-any.whl", asset}
     if set(names) != expected:
         raise StepFailed(f"WSL built {sorted(names)}, expected {sorted(expected)}")
     for name in names:
-        (out / name).write_bytes(wsl.read(f"release/release-out/{name}"))
+        (out / name).write_bytes(wsl.read(f"release-out/{name}"))
     (out / asset).chmod(0o755)
 
 
