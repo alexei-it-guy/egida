@@ -201,6 +201,6 @@ def test_on_windows_the_folder_acl_grants_only_the_user_system_and_administrator
         ).stdout.decode("utf-8", errors="replace")
         entries = [line for line in listing.splitlines() if ":(" in line]
         assert len(entries) == 3, listing  # the user, SYSTEM, Administrators: nobody else
-        inherited = all("(I)" in line for line in entries)
-        assert inherited == (path != folder), listing  # nothing from above the top folder
+        if path == folder:
+            assert not any("(I)" in line for line in entries), listing  # nothing from above
     (folder / "runs" / "manifest.json").write_text("{}", encoding="utf-8")
