@@ -54,9 +54,16 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
 - Done: `service_state` on the same VM with avahi and cups installed. The first run
   found that systemd cancels stopping `avahi-daemon.socket` on its own while the service
   runs; a service's units are now stopped and disabled in one `systemctl` transaction.
-- Next: run `mount_options` on a real host (Debian 13 already mounts `/tmp` and
-  `/dev/shm` nosuid,nodev) and the suite on the RHEL family (Fedora, `sshd` unit,
-  SELinux).
+- Done: lab suite passing on Fedora 45 Cloud in a KVM VM (systemd, SELinux enforcing,
+  `sshd` unit, an admin user with password sudo) (2026-12-25). Its first changing run
+  found that sudo, reusing its ticket within the connection, handed the password to the
+  command, which wrote it into the files it changed; fixed in 0.2.3 (`sudo -n` first,
+  `sudo -S -k` only when sudo asks). The changing tests now refuse bare metal.
+- Done: `mount_options` on the same VM, with `/etc/fstab` entries added for `/tmp` and
+  `/dev/shm` (Fedora mounts both without one, so the fix is blocked there by default):
+  `noexec` applied, kept across a reboot and undone. The run found that
+  `mount -o remount,<flags> <path>` also applies the fstab entry's options; since 0.2.5
+  the remount names the source and repeats the live flags.
 
 ## Phase 4 — TUI and release
 
@@ -77,4 +84,8 @@ Typed fixes, verified backups on the server and locally, `CHANGES.md`, `rollback
 - Done: packaging. The version has a single source, and a tag `v*` publishes a GitHub
   Release with the wheel, the sdist, PyInstaller binaries for Linux, macOS and Windows
   (each smoke-tested) and `SHA256SUMS`; pipx install documented.
+- Done: `scripts/check.py` and `scripts/release.py` run the CI checks and build a
+  release on a Windows machine with uv and WSL, for when GitHub Actions cannot run; the
+  sdist and wheel they build are byte-identical to the CI's. No macOS binary without a
+  Mac.
 - Remaining: batch audits in the TUI; signed binaries and PyPI publication.
