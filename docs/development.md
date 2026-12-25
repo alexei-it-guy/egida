@@ -83,8 +83,19 @@ On systemd hosts the watchdog runs as a transient unit (`egida-watchdog-<run>-NN
 
 - Debian: install `sudo` and add the admin user to the `sudo` group; a minimal install
   with a root password has neither, and root may not log in over SSH with a password.
-- Fedora: the admin user in `wheel` is enough. SELinux stays enforcing: the backups
-  keep their labels (`cp -a`).
+- Fedora: create an admin user in `wheel` and set `FEDORA_ADMIN_USER` and
+  `FEDORA_ADMIN_PASSWORD` (or `FEDORA_KEY`): stock Fedora refuses root over SSH with a
+  password. The Cloud Edition also refuses passwords for every user
+  (`sshd_config.d/50-cloud-init.conf`): use `FEDORA_KEY`, or for a lab VM put
+  `PasswordAuthentication yes` in a drop-in that sorts first (`01-lab-password.conf`, since
+  sshd keeps the first value) and expect `ssh.password-authentication-disabled` to FAIL.
+  SELinux stays enforcing: the backups and staging copies keep their labels
+  (`cp -a`, next to the target). For the `service_state` fixes install the services
+  (`dnf install avahi cups`; Workstation ships both). `/tmp` is a `tmp.mount` tmpfs with no
+  `/etc/fstab` entry, so `mount_options` is blocked there, as it should be.
+- Point `NAME_IP` at the VM, not at the hypervisor (often the lab network's `.1`). Tests
+  that change the host fail on bare metal (`systemd-detect-virt` says `none`) unless
+  `EGIDA_LAB_BARE_METAL=1`.
 - Take a VM snapshot before `EGIDA_LAB_CHANGES=1`, and keep a console open.
 
 ```bash

@@ -1,3 +1,5 @@
+import pytest
+
 from egida.core.models import (
     AuditRule,
     AuditTarget,
@@ -119,3 +121,31 @@ async def test_known_facts_skip_a_second_discovery() -> None:
     assert again.target_facts is facts
     assert all("os-release" not in command for command in second.commands)
     assert again.results[0].status == ResultStatus.PASS
+
+
+async def test_the_sudo_password_comes_from_the_given_reader_not_the_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_terminal(_prompt: str) -> str:
+        raise AssertionError("the audit must not prompt on the terminal")
+
+    monkeypatch.setattr("getpass.getpass", no_terminal)
+    prompts: list[str] = []
+
+    def reader(prompt: str) -> str:
+        prompts.append(prompt)
+        return "sudo-secret"
+
+    host = FakeHost(_aslr(), sudo_password="sudo-secret")
+    report = await run_audit(
+        TARGET,
+        [_rule("kernel.sudo", PrivilegeLevel.SUDO)],
+        host,
+        privilege_mode=PrivilegeMode.SUDO_ON_DEMAND,
+        authorize=True,
+        prompt=True,
+        password_reader=reader,
+    )
+    assert len(prompts) == 1
+    assert report.results[0].status == ResultStatus.PASS
+    assert report.results[0].privilege_level == PrivilegeLevel.SUDO

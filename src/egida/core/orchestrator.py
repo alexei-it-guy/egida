@@ -1,5 +1,6 @@
 """Application orchestration: connect, discover the target, run rules, assemble the report."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from egida.core.models import (
@@ -48,14 +49,22 @@ async def run_audit(
     authorize: bool = False,
     prompt: bool = False,
     facts: TargetFacts | None = None,
+    password_reader: Callable[[str], str] | None = None,
 ) -> AuditReport:
-    """Audit a connected target; ``facts`` skips discovery when the caller already ran it."""
+    """Audit a connected target; ``facts`` skips discovery when the caller already ran it.
+
+    ``password_reader`` answers the sudo prompt instead of the terminal (``getpass``).
+    """
     started = datetime.now(UTC)
     environment = EnvironmentExecutor(executor)
     if facts is None:
         facts = await discover(environment)
     manager = PrivilegeManager(
-        privilege_mode, executor=environment, target_uid=facts.uid, target_label=_label(target)
+        privilege_mode,
+        executor=environment,
+        target_uid=facts.uid,
+        target_label=_label(target),
+        password_reader=password_reader,
     )
     try:
         scheduled = await AuditScheduler().run(

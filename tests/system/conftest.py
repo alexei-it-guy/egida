@@ -6,8 +6,10 @@ login: ``NAME_ADMIN_USER``/``NAME_ADMIN_PASSWORD`` when set (an administrator wi
 preferred), else ``NAME_USER``/``NAME_PASSWORD``. The password also answers sudo.
 
 Tests that change the host also need ``EGIDA_LAB_CHANGES=1``; each one leaves the host as
-it found it and checks that it did. The host key must already be trusted in EGIDA's store
-(enroll it from the TUI): these tests never accept a key.
+it found it and checks that it did. They refuse bare metal (``systemd-detect-virt`` says
+``none``), such as the hypervisor that runs the lab VMs, unless ``EGIDA_LAB_BARE_METAL=1``.
+The host key must already be trusted in EGIDA's store (enroll it from the TUI): these tests
+never accept a key.
 """
 
 import os
@@ -54,6 +56,7 @@ class LabTarget:
     #: Out of the repr: pytest prints fixtures in tracebacks.
     password: str | None = field(repr=False)
     changes_allowed: bool = False
+    bare_metal_allowed: bool = False
 
     @property
     def auth(self) -> str:
@@ -119,6 +122,7 @@ def lab_targets() -> list[LabTarget]:
                 ),
                 password=password or None,
                 changes_allowed=settings.get("EGIDA_LAB_CHANGES") == "1",
+                bare_metal_allowed=settings.get("EGIDA_LAB_BARE_METAL") == "1",
             )
         )
     return targets
