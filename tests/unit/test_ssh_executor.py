@@ -580,3 +580,36 @@ async def test_a_server_without_the_stored_key_type_is_a_changed_key(tmp_path: P
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def test_probe_ignores_the_users_openssh_known_hosts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """asyncssh falls back to ~/.ssh/known_hosts when known_hosts is empty: the probe must
+    trust nothing, or a server already in that file is "trusted" and the probe ends in a
+    failed login instead of showing the key."""
+    auth_attempts: list[str] = []
+
+    class TrackingServer(_Server):
+        def begin_auth(self, username: str) -> bool:
+            auth_attempts.append(username)
+            return True
+
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.listen(
+        "127.0.0.1", 0, server_host_keys=[host_key], server_factory=TrackingServer
+    )
+    port = server.sockets[0].getsockname()[1]
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    public = host_key.convert_to_public().export_public_key().decode().strip()
+    (home / ".ssh" / "known_hosts").write_text(f"[127.0.0.1]:{port} {public}\n", "utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    try:
+        probe = await probe_host_key("127.0.0.1", port, 3)
+        assert probe.fingerprint.endswith(host_key.convert_to_public().get_fingerprint("sha256"))
+        assert auth_attempts == []  # the key was never taken as trusted
+    finally:
+        server.close()
+        await server.wait_closed()

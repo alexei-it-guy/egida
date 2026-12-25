@@ -182,7 +182,9 @@ async def probe_host_key(
     options: dict[str, Any] = {
         "username": "egida-host-key-probe",
         "port": port,
-        "known_hosts": [],
+        # An empty but present list: asyncssh reads an empty value ([] or b"") as "not
+        # set" and falls back to ~/.ssh/known_hosts, trusting OpenSSH's keys.
+        "known_hosts": asyncssh.import_known_hosts(""),
         "client_factory": lambda: client,
         "client_keys": [],
         "agent_path": None,
