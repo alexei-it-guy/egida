@@ -10,12 +10,12 @@ Windows x86_64, and `SHA256SUMS`. The wheel needs Python 3.12 or newer; pipx kee
 its own environment:
 
 ```bash
-pipx install ./egida-0.2.4-py3-none-any.whl
+pipx install ./egida-0.2.5-py3-none-any.whl
 pipx install git+https://github.com/alexei-it-guy/egida.git    # the latest main
 ```
 
 A binary needs nothing else installed: check it against `SHA256SUMS`, make it executable
-(`chmod +x egida-0.2.4-linux-x86_64`) and run it. The binaries are not signed, so macOS
+(`chmod +x egida-0.2.5-linux-x86_64`) and run it. The binaries are not signed, so macOS
 Gatekeeper and Windows SmartScreen warn on first run.
 
 For development, from a checkout:
