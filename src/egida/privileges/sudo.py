@@ -6,7 +6,8 @@ from collections.abc import Callable
 from egida.execution.base import ExecutionResult, Executor, run_with
 
 NONINTERACTIVE_PREFIX = "sudo -n -- "
-PASSWORD_PREFIX = "sudo -S -p '' -- "
+#: ``-k`` ignores a cached ticket, so sudo always reads the password line itself.
+PASSWORD_PREFIX = "sudo -S -k -p '' -- "
 
 _REFUSAL = re.compile(
     r"^sudo: .*(password is required|incorrect password|is not allowed to execute|"
@@ -15,6 +16,8 @@ _REFUSAL = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _TTY_REQUIRED = re.compile(r"terminal is required|must have a tty|no tty present", re.IGNORECASE)
+#: sudo -n refusing before it runs anything, because this command needs a password.
+_PASSWORD_REQUIRED = re.compile(r"^sudo: (a )?password is required", re.MULTILINE)
 _NOT_FOUND = re.compile(r"^sudo: .*command not found", re.IGNORECASE | re.MULTILINE)
 
 
@@ -37,8 +40,15 @@ def classify(result: ExecutionResult) -> ExecutionResult:
     return result
 
 
+def _password_required(result: ExecutionResult) -> bool:
+    return result.return_code == 1 and bool(_PASSWORD_REQUIRED.search(result.stderr))
+
+
 class SudoExecutor(Executor):
     """Prefix commands with sudo; the password, if any, is only ever sent on stdin.
+
+    Each command is tried with ``sudo -n`` first; the password is sent only when sudo
+    refuses it for lack of one, and then with ``-k`` so sudo is sure to consume it.
 
     ``credential`` is read at call time so the manager can drop it at any moment.
     """
@@ -53,11 +63,14 @@ class SudoExecutor(Executor):
         self, command: str, *, timeout: float = 10.0, stdin: str | None = None
     ) -> ExecutionResult:
         secret = self.credential()
-        if secret is None:
-            return classify(
-                await run_with(self.inner, NONINTERACTIVE_PREFIX + command, timeout, stdin)
-            )
-        # sudo reads the password line itself; the rest of stdin reaches the command.
+        first = await run_with(self.inner, NONINTERACTIVE_PREFIX + command, timeout, stdin)
+        if secret is None or not _password_required(first):
+            # Ran (a ticket or NOPASSWD) or failed for another reason: no password sent.
+            return classify(first)
+        # sudo -n proved this command needs a password and ran nothing. With -k sudo
+        # ignores any ticket and reads the password line itself, so it never reaches the
+        # command: only the rest of stdin does. Without that, a host whose sudo reuses its
+        # ticket would hand the password to the command (``tee`` would write it to a file).
         data = f"{secret}\n" + (stdin or "")
         return classify(await run_with(self.inner, PASSWORD_PREFIX + command, timeout, data))
 

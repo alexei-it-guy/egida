@@ -12,6 +12,9 @@ from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult, Executor
 from egida.privileges.sudo import NONINTERACTIVE_PREFIX, PASSWORD_PREFIX
 from tests.fakes import DEBIAN_OS_RELEASE
 
+#: ``sudo -S`` without ``-k``: with a ticket, sudo reads no password from stdin.
+_CACHED_PREFIX = "sudo -S -p '' -- "
+
 TOOLS = (
     "/usr/bin:\ncat\ngetent\nid\nstat\nsudo\nsysctl\nsystemctl\ntest\nuname\n"
     "/usr/sbin:\nsshd\n/sbin:\nrc-service\nrc-update\nfindmnt\nmount\n"
@@ -86,6 +89,7 @@ class FakeLinux(Executor):
         uid: int = 0,
         sudo: str | None = None,
         sudo_password: str | None = None,
+        sudo_ticket: bool = False,
         failing: tuple[str, ...] = (),
         frozen_sysctl: tuple[str, ...] = (),
         init: str = "systemd",
@@ -100,6 +104,11 @@ class FakeLinux(Executor):
         #: None (no sudo), "nopasswd" or "password".
         self.sudo = sudo
         self.sudo_password = sudo_password
+        #: Like Fedora's sudo over one SSH connection: once a password is accepted, later
+        #: ``sudo -n`` runs, and ``sudo -S`` without ``-k`` no longer reads the password,
+        #: so it reaches the command's stdin.
+        self.sudo_ticket = sudo_ticket
+        self.ticket = False
         self.failing = failing
         self.frozen_sysctl = frozen_sysctl
         self.commands: list[str] = []
@@ -170,14 +179,17 @@ class FakeLinux(Executor):
         if bare == "sudo -n -l":
             return _error("sudo: a password is required")
         if bare.startswith(NONINTERACTIVE_PREFIX):
-            if self.sudo != "nopasswd":
+            if self.sudo != "nopasswd" and not self.ticket:
                 return _error("sudo: a password is required")
             bare = bare.removeprefix(NONINTERACTIVE_PREFIX)
+        elif self.ticket and bare.startswith(_CACHED_PREFIX):
+            bare = bare.removeprefix(_CACHED_PREFIX)  # stdin, password included, goes on
         elif bare == "sudo -S -p '' -v" or bare.startswith(PASSWORD_PREFIX):
             secret = f"{self.sudo_password}\n"
             if self.sudo != "password" or not (stdin or "").startswith(secret):
                 return _error("sudo: 1 incorrect password attempt")
             stdin = (stdin or "")[len(secret) :] or None
+            self.ticket = self.sudo_ticket
             if bare == "sudo -S -p '' -v":
                 return _ok()
             bare = bare.removeprefix(PASSWORD_PREFIX)

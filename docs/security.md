@@ -106,8 +106,15 @@ never as markup.
 
 Standard-user mode never elevates, even for root accounts. `sudo-on-demand --authorize`
 runs privileged rules after all unprivileged ones. A sudo password is read with `getpass`,
-sent only on the channel's stdin (`sudo -S -p ''`), never placed in a command line,
-result, log or report, and dropped by `PrivilegeManager.close()`. Python cannot guarantee
+sent only on the channel's stdin, never placed in a command line, result, log or report,
+and dropped by `PrivilegeManager.close()`. Each privileged command is first tried with
+`sudo -n`; the password is sent only when sudo refuses that for lack of one (it then has
+run nothing), and with `sudo -S -k -p ''`: `-k` ignores a cached ticket, so sudo always
+reads the password line itself and only the rest of stdin reaches the command. Without
+it, a sudo that reuses its ticket within the SSH connection (Fedora) reads nothing, and
+the password reached the command: up to 0.2.2, `tee` wrote it as the first line of the
+files apply mode rewrites (`/etc/login.defs`, the sysctl file) and of their server-side
+backups. Python cannot guarantee
 that the string is wiped from memory. For production, prefer `restricted-administrator`
 with the allowlist printed by `egida privileges sudoers`.
 

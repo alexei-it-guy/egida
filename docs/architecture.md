@@ -32,8 +32,9 @@ discovery and rules run concurrently through `gather_limited`, four at a time, b
 OpenSSH's default `MaxSessions` of 10. Results keep the rule order.
 
 Every command runs as `env LC_ALL=C LANG=C PATH=<fixed> <command>`. Privileged commands
-become `env ... sudo -n -- <command>` (or `sudo -S -p ''` with the password on stdin), so a
-sudoers allowlist can match the real command.
+become `env ... sudo -n -- <command>`, so a sudoers allowlist can match the real command.
+With a password, a command that `sudo -n` refuses for lack of one is run again as
+`sudo -S -k -p '' -- <command>` with the password on stdin (`SudoExecutor`).
 
 `ExecutionResult` separates a missing program (exit 127), a transport failure, a timeout,
 a non-executable program (126) and a sudo refusal. None of them is ever FAIL.

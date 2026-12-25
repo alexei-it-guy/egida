@@ -376,6 +376,26 @@ async def test_sudo_password_and_file_content_share_stdin() -> None:
     assert all("s3cret" not in content for content in host.stdins.values())
 
 
+async def test_a_reused_sudo_ticket_never_hands_the_password_to_a_command() -> None:
+    """Fedora's sudo reuses its ticket within one SSH connection and then reads no password
+    from stdin: sent ahead of the data, it reached ``tee`` and was written into
+    /etc/login.defs and the sysctl file (found by the lab suite)."""
+    host = debian_host(uid=1000, sudo="password", sudo_password="s3cret", sudo_ticket=True)
+    session = await remediate(
+        host,
+        [CATALOGUE["users.password-max-days"], CATALOGUE["kernel.kptr-restricted"]],
+        host="web01",
+        apply=True,
+        prompt=True,
+        password_reader=lambda _prompt: "s3cret",
+    )
+    assert session.run is not None
+    assert {change.status for change in session.run.changes} == {ChangeStatus.APPLIED}
+    assert all("s3cret" not in file.content for file in host.files.values())
+    assert all("s3cret" not in content for content in host.stdins.values())
+    assert all("s3cret" not in command for command in host.commands)
+
+
 async def test_confirmation_can_refuse_the_plan() -> None:
     host = debian_host(sudo="nopasswd", uid=1000)
     session = await remediate(host, SELECTED, host="web01", apply=True, confirm=lambda plan: False)

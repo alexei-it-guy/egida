@@ -10,9 +10,9 @@ from egida.core.models import (
     TargetKind,
 )
 from egida.core.orchestrator import run_audit
-from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult
+from egida.execution.base import ENVIRONMENT_PREFIX, ExecutionResult, Executor
 from egida.privileges.manager import AuthorizationMethod, AuthorizationStatus, PrivilegeManager
-from egida.privileges.sudo import classify
+from egida.privileges.sudo import NONINTERACTIVE_PREFIX, PASSWORD_PREFIX, SudoExecutor, classify
 from egida.privileges.sudoers import privileged_commands, render_sudoers
 from tests.fakes import FakeHost, make_rule, ok, refused, returns
 
@@ -65,7 +65,7 @@ async def test_remote_password_goes_only_through_stdin(monkeypatch: pytest.Monke
     assert report.results[0].status == ResultStatus.PASS
     assert report.results[0].execution_method == AuthorizationMethod.PASSWORD.value
     assert report.authorization_method == AuthorizationMethod.PASSWORD.value
-    assert f"{ENVIRONMENT_PREFIX} sudo -S -p '' -- {ASLR}" in host.commands
+    assert f"{ENVIRONMENT_PREFIX} sudo -S -k -p '' -- {ASLR}" in host.commands
     assert all(PASSWORD not in command for command in host.commands)
     assert PASSWORD not in report.model_dump_json()
 
@@ -252,3 +252,57 @@ def test_sudoers_rejects_arguments_with_whitespace() -> None:
     rule = _rule("fs.space", command="test -e '/etc/with space'")
     with pytest.raises(ValueError):
         render_sudoers("auditor", privileged_commands([rule]))
+
+
+class _Sudo(Executor):
+    """Answers ``sudo -n`` with ``first``, anything else with success; records stdin."""
+
+    remote = True
+    host_key_fingerprint = None
+
+    def __init__(self, first: ExecutionResult) -> None:
+        self.first = first
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def run(
+        self, command: str, *, timeout: float = 10.0, stdin: str | None = None
+    ) -> ExecutionResult:
+        self.calls.append((command, stdin))
+        if command.startswith(NONINTERACTIVE_PREFIX):
+            return self.first.model_copy(update={"command": command})
+        return ok("").model_copy(update={"command": command})
+
+
+async def _run_with_password(first: ExecutionResult) -> tuple[ExecutionResult, _Sudo]:
+    inner = _Sudo(first)
+    result = await SudoExecutor(inner, lambda: PASSWORD).run("tee -- /etc/x", stdin="data\n")
+    return result, inner
+
+
+async def test_with_a_ticket_or_nopasswd_the_password_is_never_sent() -> None:
+    result, inner = await _run_with_password(ok(""))
+    assert result.return_code == 0
+    assert inner.calls == [(f"{NONINTERACTIVE_PREFIX}tee -- /etc/x", "data\n")]
+
+
+async def test_the_password_goes_only_where_sudo_asked_for_it_and_with_k() -> None:
+    result, inner = await _run_with_password(refused("sudo: a password is required"))
+    assert result.return_code == 0
+    assert inner.calls[1] == (f"{PASSWORD_PREFIX}tee -- /etc/x", f"{PASSWORD}\ndata\n")
+    assert PASSWORD_PREFIX.startswith("sudo -S -k ")  # -k: sudo always reads the line
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        refused("tee: /etc/x: Read-only file system"),  # the command ran and failed
+        refused("sudo: auditor is not allowed to execute '/usr/bin/tee' as root"),
+        ExecutionResult(command="", return_code=None, timed_out=True),
+    ],
+)
+async def test_any_other_outcome_is_returned_without_sending_the_password(
+    first: ExecutionResult,
+) -> None:
+    _result, inner = await _run_with_password(first)
+    assert len(inner.calls) == 1
+    assert all(PASSWORD not in (stdin or "") for _command, stdin in inner.calls)
