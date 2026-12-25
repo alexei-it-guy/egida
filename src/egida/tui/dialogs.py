@@ -16,6 +16,7 @@ from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.reporting.html import write_html
 from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
+from egida.tui.inputs import TextInput
 from egida.tui.session import ApplyCredentials, RecordedRun
 from egida.tui.theme import GOLD, GREEN_T, ORANGE, RED, agree, change_text, counted
 
@@ -80,7 +81,7 @@ class InventoryDialog(_Dialog[Path | None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label("Fichero YAML de inventario", classes="lbl")
-            yield Input(placeholder="inventario.yaml", id="inventory-path")
+            yield TextInput(placeholder="inventario.yaml", id="inventory-path")
             yield Static(
                 "Formato: lista de destinos (user, host, port, proxy_jump), con o sin la "
                 "clave 'targets'. Solo se añaden a la lista; no se conecta a ninguno.",
@@ -170,7 +171,7 @@ class ExportDialog(_Dialog[Path | None]):
             yield Label("Formato", classes="lbl")
             yield Select(REPORT_FORMATS, value="html", allow_blank=False, id="report-format")
             yield Label("Fichero", classes="lbl")
-            yield Input(value=default_report_name(self.host, "html"), id="report-path")
+            yield TextInput(value=default_report_name(self.host, "html"), id="report-path")
             yield Static(f"Carpeta actual: {Path.cwd()}", classes="hint", markup=False)
             yield Static("", id="dialog-error", classes="error")
             with Horizontal(classes="dialog-buttons"):
@@ -245,7 +246,7 @@ class SudoersDialog(_Dialog[Path | None]):
                 )
                 yield TextArea(self.text, read_only=True, id="sudoers-text")
                 yield Label("Guardar en", classes="lbl")
-                yield Input(value=f"egida-audit-{self.host}.sudoers", id="sudoers-path")
+                yield TextInput(value=f"egida-audit-{self.host}.sudoers", id="sudoers-path")
             yield Static("", id="dialog-error", classes="error")
             with Horizontal(classes="dialog-buttons"):
                 yield Button("Cerrar", id="cancel", variant="default")
@@ -296,10 +297,12 @@ class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
             )
             if self.sudo:
                 yield Label("Contraseña de sudo", classes="lbl")
-                yield Input(password=True, id="sudo-password", placeholder="vacía si no la pide")
+                yield TextInput(
+                    password=True, id="sudo-password", placeholder="vacía si no la pide"
+                )
             if self.ssh:
                 yield Label("Contraseña SSH (prueba de nueva conexión)", classes="lbl")
-                yield Input(password=True, id="ssh-password")
+                yield TextInput(password=True, id="ssh-password")
                 yield Static(
                     "Hay cambios que afectan al acceso SSH: tras cada uno EGIDA abre una "
                     "conexión nueva con tus credenciales antes de confirmarlo, también al "

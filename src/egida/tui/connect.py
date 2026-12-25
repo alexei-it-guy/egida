@@ -28,6 +28,7 @@ from egida.execution.ssh import HostKeyProbe
 from egida.rules.catalogue import profile_names
 from egida.tui import session as session_module
 from egida.tui.dialogs import HostKeyDialog, InventoryDialog
+from egida.tui.inputs import TextInput
 from egida.tui.session import (
     AuditSession,
     AuthMethod,
@@ -60,12 +61,13 @@ def score_text(score: int | None) -> Text:
     return Text(f"{score}/100", style=style)
 
 
-class HostInput(Input):
+class HostInput(TextInput):
     """Host or address field.
 
-    With a decimal-comma locale (es-ES and many others) the numeric keypad's decimal key
-    types ",". A comma is never valid in a host name or an IP address, so it is turned
-    into "." when typed or pasted, and the keypad works for entering IPs.
+    With some keyboard layouts the numeric keypad's decimal key types ",". A comma is
+    never valid in a host name or an IP address, so it is turned into "." when typed or
+    pasted, and the keypad works for entering IPs, also when the terminal reports the key
+    without text (see ``TextInput``).
     """
 
     def insert(self, text: str, index: int) -> None:
@@ -114,10 +116,10 @@ class ConnectScreen(Screen[None]):
                         yield HostInput(placeholder="203.0.113.24", id="host")
                     with Vertical():
                         yield Label("Puerto", classes="lbl")
-                        yield Input(value="22", id="port", type="integer")
+                        yield TextInput(value="22", id="port", type="integer")
                     with Vertical():
                         yield Label("Usuario", classes="lbl")
-                        yield Input(placeholder="auditor", id="user")
+                        yield TextInput(placeholder="auditor", id="user")
                     with Vertical():
                         yield Label("Elevación", classes="lbl")
                         yield Select(
@@ -149,9 +151,9 @@ class ConnectScreen(Screen[None]):
                     yield RadioButton("Agente SSH", id="auth-agent")
                     yield RadioButton("Contraseña", id="auth-password")
                 yield Label("Fichero de clave", classes="lbl", id="key-label")
-                yield Input(placeholder="~/.ssh/id_ed25519", id="key")
+                yield TextInput(placeholder="~/.ssh/id_ed25519", id="key")
                 yield Label("Contraseña SSH (no se guarda)", classes="lbl", id="password-label")
-                yield Input(password=True, id="password")
+                yield TextInput(password=True, id="password")
                 yield Label("Recientes / inventario", classes="lbl")
                 yield DataTable(id="recent", cursor_type="row")
                 yield Static("", id="connect-status")
