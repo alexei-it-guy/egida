@@ -25,7 +25,9 @@ class FakeHost(Executor):
     """Answer commands by exact match after removing the fixed environment prefix.
 
     When ``sudo_password`` is set, ``sudo -S`` commands succeed only if that password
-    arrives on stdin, and then answer like the matching ``sudo -n --`` command.
+    arrives on stdin, and then answer like the matching ``sudo -n --`` command; ``sudo -n``
+    itself is refused (a password is required) unless ``sudo_ticket`` and a password was
+    validated, like a real sudo that reuses its ticket.
     """
 
     remote = True
@@ -39,8 +41,11 @@ class FakeHost(Executor):
         os_release: str = DEBIAN_OS_RELEASE,
         tools: str = DEFAULT_TOOLS,
         sudo_password: str | None = None,
+        sudo_ticket: bool = False,
     ) -> None:
         self.commands: list[str] = []
+        self.sudo_ticket = sudo_ticket
+        self.ticket = False
         #: Timeout each command was given, by command.
         self.timeouts: dict[str, float] = {}
         self.stdins: list[str | None] = []
@@ -69,12 +74,19 @@ class FakeHost(Executor):
         self.timeouts[command] = timeout
         self.stdins.append(stdin)
         bare = command.removeprefix(ENVIRONMENT_PREFIX + " ")
+        if (
+            self.sudo_password is not None
+            and bare.startswith(NONINTERACTIVE_PREFIX)
+            and not self.ticket
+        ):
+            return refused("sudo: a password is required").model_copy(update={"command": command})
         if bare == PASSWORD_VALIDATE or bare.startswith(PASSWORD_PREFIX):
             secret = f"{self.sudo_password}\n"
             if self.sudo_password is None or not (stdin or "").startswith(secret):
                 return refused("sudo: 1 incorrect password attempt").model_copy(
                     update={"command": command}
                 )
+            self.ticket = self.sudo_ticket
             if bare == PASSWORD_VALIDATE:
                 return ok("").model_copy(update={"command": command})
             bare = NONINTERACTIVE_PREFIX + bare.removeprefix(PASSWORD_PREFIX)
