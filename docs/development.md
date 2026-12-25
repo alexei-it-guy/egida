@@ -85,7 +85,11 @@ On systemd hosts the watchdog runs as a transient unit (`egida-watchdog-<run>-NN
   with a root password has neither, and root may not log in over SSH with a password.
 - Fedora: create an admin user in `wheel` and set `FEDORA_ADMIN_USER` and
   `FEDORA_ADMIN_PASSWORD` (or `FEDORA_KEY`): stock Fedora refuses root over SSH with a
-  password. SELinux stays enforcing: the backups and staging copies keep their labels
+  password. The Cloud Edition also refuses passwords for every user
+  (`sshd_config.d/50-cloud-init.conf`): use `FEDORA_KEY`, or for a lab VM put
+  `PasswordAuthentication yes` in a drop-in that sorts first (`01-lab-password.conf`, since
+  sshd keeps the first value) and expect `ssh.password-authentication-disabled` to FAIL.
+  SELinux stays enforcing: the backups and staging copies keep their labels
   (`cp -a`, next to the target). For the `service_state` fixes install the services
   (`dnf install avahi cups`; Workstation ships both). `/tmp` is a `tmp.mount` tmpfs with no
   `/etc/fstab` entry, so `mount_options` is blocked there, as it should be.
