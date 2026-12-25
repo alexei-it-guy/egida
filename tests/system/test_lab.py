@@ -97,6 +97,24 @@ async def snapshot(lab: LabTarget, executor: Executor) -> dict[str, str | None]:
         manager.close()
 
 
+async def require_disposable(lab: LabTarget, executor: Executor) -> None:
+    """Fail before any change on bare metal (``systemd-detect-virt`` says ``none``).
+
+    A lab IP that points at the hypervisor (often the network's .1) would otherwise apply
+    and undo fixes on the machine that runs the VMs.
+    """
+    ctx, manager, _level = await authorized_context(
+        executor, lab.target.host, True, lab.reader, Login()
+    )
+    manager.close()
+    if ctx.facts.virtualization == "none" and not lab.bare_metal_allowed:
+        pytest.fail(
+            f"{lab.name} ({lab.target.host}, {ctx.facts.hostname}) is bare metal, not a "
+            "disposable VM: refusing to change it. Point the lab at a VM, or set "
+            "EGIDA_LAB_BARE_METAL=1 if this machine may be changed."
+        )
+
+
 async def kernel_writable(lab: LabTarget, executor: Executor) -> bool:
     """False only where kernel fixes may fail: a container, or virtualization unknown."""
     ctx, manager, _level = await authorized_context(
@@ -154,6 +172,7 @@ async def test_apply_then_undo_leaves_the_host_as_found(
     lab: LabTarget, changes: None, tmp_path: Path
 ) -> None:
     async with connected(lab) as executor:
+        await require_disposable(lab, executor)
         before = await snapshot(lab, executor)
         strict = await kernel_writable(lab, executor)
         ready = await failing(lab, executor, REVERSIBLE)
@@ -213,6 +232,7 @@ async def test_refused_new_connection_rolls_ssh_back(lab: LabTarget, changes: No
         return "simulated: new connection refused"
 
     async with connected(lab) as executor:
+        await require_disposable(lab, executor)
         before = await snapshot(lab, executor)
         rule_id = await _ssh_rule(lab, executor)
         session = await remediate(
@@ -240,6 +260,7 @@ async def test_watchdog_restores_sshd_config_on_its_own(lab: LabTarget, changes:
 
     reconnect: Reconnect = outlive_the_watchdog
     async with connected(lab) as executor:
+        await require_disposable(lab, executor)
         before = await snapshot(lab, executor)
         rule_id = await _ssh_rule(lab, executor)
         session = await remediate(
