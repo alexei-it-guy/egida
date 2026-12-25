@@ -53,6 +53,35 @@ Pull requests that touch `packaging/`, `pyproject.toml`, `.github/actions/` or t
 workflow run the same builds without publishing. To build the binary locally:
 `pip install -e ".[dev]" && pyinstaller packaging/egida.spec` (output in `dist/`).
 
+## Without GitHub Actions
+
+When Actions cannot run, two scripts do the same work on a Windows machine with
+[uv](https://docs.astral.sh/uv/), using WSL for Linux. They keep their environments in
+`.local-ci/` (git-ignored) and in `~/.cache/egida-local-ci/` inside WSL. uv must be
+installed in each WSL distribution they use
+(`curl -LsSf https://astral.sh/uv/install.sh | sh`).
+
+```bash
+python scripts/check.py              # CI checks: Windows and WSL, Python 3.12 and 3.13
+python scripts/check.py --no-wsl     # this machine only
+python scripts/release.py            # build the release into .local-ci/release-<version>/
+python scripts/release.py --publish --notes notes.md
+```
+
+- `check.py` runs ruff, `ruff format --check`, mypy and pytest for each Python version,
+  here and in WSL `Ubuntu-24.04` (`--distro`), on the working tree as it is. It then
+  builds the wheel and installs it in a clean environment. macOS is not covered.
+- `release.py` builds from the committed tree (`git archive` of `--ref`, default `HEAD`),
+  never from the working tree. The sdist, the wheel and the Linux binary come from WSL
+  `Ubuntu-22.04`, the glibc the CI builds on (`wsl --install Ubuntu-22.04` once), and the
+  Windows binary from this machine. Every binary gets the CI's smoke test, then
+  `SHA256SUMS` is written. There is no macOS binary without a Mac.
+- `--publish` needs the tag `v<version>` already pushed and pointing at `--ref`, and no
+  release for it yet. It runs `gh release create` with generated notes, puts `--notes`
+  and a line saying the macOS binary is missing at the top, and uploads every file.
+  Pushing the tag also starts `release.yml`; when Actions cannot run, that run fails
+  without publishing anything.
+
 ## System tests on lab hosts
 
 `tests/system/` runs EGIDA against real servers and is skipped unless `EGIDA_LAB` names
@@ -96,10 +125,11 @@ On systemd hosts the watchdog runs as a transient unit (`egida-watchdog-<run>-NN
   it, give both mounts an entry with the options they already have, then
   `systemctl daemon-reload`, and remove the lines afterwards (or restore the snapshot):
 
-  ```
+  ```text
   tmpfs /tmp     tmpfs mode=1777,strictatime,nosuid,nodev,size=50%,nr_inodes=1m 0 0
   tmpfs /dev/shm tmpfs nosuid,nodev 0 0
   ```
+
 - Point `NAME_IP` at the VM, not at the hypervisor (often the lab network's `.1`). Tests
   that change the host fail on bare metal (`systemd-detect-virt` says `none`) unless
   `EGIDA_LAB_BARE_METAL=1`.

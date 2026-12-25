@@ -12,6 +12,7 @@ build/
 .python/
 .uv-cache/
 .assets/
+.local-ci/
 
 # Local tooling
 .v/
