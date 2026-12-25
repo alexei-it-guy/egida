@@ -139,11 +139,17 @@ sudoers allowlist printed by `egida privileges sudoers`.
    host again and returns the write steps, the undo steps and the backups. After the steps,
    the rule's own audit check is evaluated; anything but PASS runs the undo steps
    (`rolled-back`). A failed step also runs the undo (`failed`); a failed undo is
-   `undo-failed` and exits with code 3. One failure never stops later changes.
+   `undo-failed` and exits with code 3. A failed change never stops later changes; only
+   a failed run record does (step 5).
 5. After every change, `RunRecorder` rewrites the run directory (app data `runs/<host>/<run
    id>/`): `manifest.json` with the undo steps, `CHANGES.md` with diffs, `rollback.sh`
    (newest first, run on the server as root) and `backups/` with the original content of
-   rewritten files.
+   rewritten files. `check_record_dir` runs before planning an apply and before an undo, so
+   an unwritable record stops the flow before the server is touched. A later write failure
+   raises `RunRecordError`, which stops the apply before the next change and carries the
+   run, so the CLI and the TUI still show each change's status (and the CLI keeps exit
+   code 3 for a failed undo). After an undo, `RunRecorder.record_undo` reports which
+   changes the undo reverted while the stale record still lists them as applied.
 
 A step counts as a change only once it succeeds: every mutating operation is atomic, so a
 failed one needs no undo. `sysctl` sets the kernel value before writing its file, so a

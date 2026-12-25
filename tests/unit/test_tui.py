@@ -13,8 +13,8 @@ from egida.core.exceptions import TargetConnectionError
 from egida.core.models import PrivilegeMode
 from egida.execution.base import ExecutionResult
 from egida.execution.ssh import HostKeyProbe
-from egida.remediation.artifacts import load_manifest
-from egida.remediation.models import ChangeStatus, PlannedChange
+from egida.remediation.artifacts import RunRecorder, load_manifest
+from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.rules.catalogue import select_rules
 from egida.tui.app import EgidaApp
 from egida.tui.audit import AuditScreen, command_line
@@ -49,6 +49,15 @@ class _Calls:
     def __init__(self) -> None:
         self.connect: list[dict[str, Any]] = []
         self.enroll: list[dict[str, Any]] = []
+
+
+@pytest.fixture(autouse=True)
+def _private_runs_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests that leave runs_dir out record under tmp_path, never in the user's real
+    %LOCALAPPDATA%/EGIDA/runs."""
+    runs = tmp_path / "default-runs"
+    monkeypatch.setitem(EgidaApp.__init__.__kwdefaults__, "runs_dir", runs)
+    monkeypatch.setattr(AuditSession.__init__, "__defaults__", (runs,))
 
 
 @pytest.fixture
@@ -521,6 +530,59 @@ async def test_undo_now_after_apply_restores_the_host(linux: FakeLinux, tmp_path
         assert "sudo-secret" not in console
 
 
+def _fail_record_from_now(monkeypatch: pytest.MonkeyPatch, *, when_applied: bool) -> None:
+    """Make every later record write fail (only once a change is applied, if asked)."""
+    real_write = RunRecorder._write
+
+    def write(self: RunRecorder, run: ApplyRun, local_files: dict[str, Any]) -> None:
+        if when_applied and not run.applied:
+            real_write(self, run, local_files)
+            return
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(RunRecorder, "_write", write)
+
+
+async def test_a_record_failing_after_a_change_still_shows_it(
+    linux: FakeLinux, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _fail_record_from_now(monkeypatch, when_applied=True)
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
+        await pilot.press("a")
+        await pilot.pause()
+        await _give_sudo(app, pilot)
+        assert isinstance(app.screen, PlanDialog)
+        app.screen.query_one("#apply-now", Button).press()
+        await _settle(app, pilot)
+
+        assert isinstance(app.screen, AuditScreen)  # no result dialog offering an undo
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "kernel.aslr-enabled: applied" in console
+        assert "1 change(s) are applied on the server (kernel.aslr-enabled)" in console
+        assert "Registro local" not in str(app.screen.query_one("#backups-view", Static).content)
+    assert linux.sysctl["kernel.randomize_va_space"] == "2"
+
+
+async def test_an_undo_whose_record_fails_still_shows_what_it_did(
+    linux: FakeLinux, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _apply_aslr(app, pilot)
+        _fail_record_from_now(monkeypatch, when_applied=False)
+        app.screen.query_one("#undo-now", Button).press()
+        await _settle(app, pilot)
+        await _give_undo_sudo(app, pilot)
+
+        assert isinstance(app.screen, AuditScreen)
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "deshacer kernel.aslr-enabled: rolled-back" in console
+        assert "The undo reverted 1 change(s) on the server (kernel.aslr-enabled)" in console
+    assert linux.sysctl["kernel.randomize_va_space"] == "0"
+
+
 async def test_undo_key_lists_this_hosts_runs_and_undoes_one(
     linux: FakeLinux, tmp_path: Path
 ) -> None:
@@ -648,6 +710,26 @@ async def test_plan_dialog_keeps_the_ssh_column_visible_and_agrees_in_number() -
         summary = str(app.screen.query_one(Static).content)
         assert "1 de 1 cambio listo" in summary and "1 afecta al acceso SSH" in summary
         assert str(app.screen.query_one("#apply-now", Button).label) == "Aplicar 1 cambio"
+
+
+async def test_apply_stops_before_planning_when_the_run_cannot_be_recorded(
+    linux: FakeLinux, tmp_path: Path
+) -> None:
+    taken = tmp_path / "runs-is-a-file"
+    taken.write_text("", encoding="utf-8")
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=taken)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
+        before = len(linux.commands)
+        await pilot.press("a")
+        await pilot.pause()
+        await _give_sudo(app, pilot)
+        assert isinstance(app.screen, AuditScreen)  # no plan was offered
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "cannot write the local run record" in console
+        assert "Nothing was changed on the server" in console
+    assert linux.commands[before:] == []  # not even the read-only plan ran
+    assert linux.sysctl["kernel.randomize_va_space"] == "0"
 
 
 async def test_simulation_shows_the_plan_and_cannot_apply(linux: FakeLinux) -> None:

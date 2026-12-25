@@ -18,6 +18,7 @@ with warnings.catch_warnings():
     import asyncssh
 
 from egida.core.exceptions import HostKeyValidationError, TargetConnectionError
+from egida.core.files import make_private_dir
 from egida.execution.base import ExecutionResult, Executor
 
 
@@ -126,7 +127,7 @@ def _ensure_default_known_hosts(path: Path) -> None:
     if path != DEFAULT_KNOWN_HOSTS or path.exists():
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        make_private_dir(path.parent)
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
     except FileExistsError:
@@ -258,7 +259,7 @@ def save_host_key(probe: HostKeyProbe, known_hosts_path: str) -> None:
 
     path = Path(known_hosts_path)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        make_private_dir(path.parent)
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         host_pattern = probe.host if probe.port == 22 else f"[{probe.host}]:{probe.port}"
         key_line = probe.key.export_public_key().decode("ascii").strip()

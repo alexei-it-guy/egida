@@ -32,6 +32,18 @@ Changes to targets only happen in apply mode (`egida apply`), never during an au
   stdin carries the password line first; sudo consumes it and the command reads the rest.
 - The run directory (manifest, CHANGES.md, rollback.sh, local backups) is private to the
   user. Backups hold configuration files only; secret files are only ever chmod'ed.
+  EGIDA's local folders are created 0700 on Linux and macOS. On Windows the first folder
+  EGIDA creates is created (`CreateDirectoryW`, in one step) with a protected ACL that
+  grants exactly the current user, SYSTEM and Administrators, by SID; everything inside
+  inherits it, so a `--runs-dir` or `--known-hosts` outside `%LOCALAPPDATA%` is private too. Mode 0700
+  is not used there: Python 3.13+ turns it into an owner-only ACL that a folder created by
+  an elevated program inside it would lock the user out of. If the ACL cannot be built, no
+  folder is created and the operation fails. Folders that already exist keep their ACL.
+- An apply or undo first checks that it can write its run record, and stops before
+  touching the server if it cannot. If the record fails later, the apply stops before
+  the next change, every change's status is still shown and the error says which changes
+  are on the server and where their server-side backups are; after an undo it says which
+  changes were reverted although the record still lists them.
   `egida apply undo` checks the host key and re-validates every recorded step, so an edited
   manifest cannot run other commands or touch other files.
 

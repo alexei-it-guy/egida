@@ -16,7 +16,7 @@ from egida.cli.batch import (
     target_label,
 )
 from egida.cli.hostkeys import hostkeys_app
-from egida.core.exceptions import EgidaError, RuleValidationError
+from egida.core.exceptions import EgidaError, RuleValidationError, RunRecordError
 from egida.core.inventory import parse_inventory
 from egida.core.models import (
     AuditReport,
@@ -592,7 +592,7 @@ def apply_ssh(
     SSH changes go through the anti-lockout flow: sshd -t, a server-side rollback watchdog,
     a reload and a brand-new SSH connection before they are confirmed.
     """
-    from egida.remediation.artifacts import RunRecorder, run_directory
+    from egida.remediation.artifacts import RunRecorder, check_record_dir, run_directory
     from egida.remediation.models import ChangeStatus
     from egida.remediation.session import ApplyError, remediate
 
@@ -637,20 +637,35 @@ def apply_ssh(
         finally:
             await executor.close()
 
+    def show(run: "ApplyRun") -> bool:
+        """Print every change that did something; True when an undo failed."""
+        for change in run.changes:
+            if change.status not in {ChangeStatus.READY, ChangeStatus.NOOP}:
+                detail = f" ({change.error})" if change.error else ""
+                typer.echo(f"{change.index:>2}. {change.status.value}: {change.rule_id}{detail}")
+        return any(change.status == ChangeStatus.UNDO_FAILED for change in run.changes)
+
     try:
+        if not dry_run:
+            # Before connecting: an apply that cannot record its run must not start.
+            check_record_dir(run_directory(runs_dir, audit_target.host, "x").parent)
         result = asyncio.run(session())
+    except RunRecordError as exc:
+        # The record failed partway: still say what each change did to the server.
+        undo_failed = exc.run is not None and show(exc.run)
+        typer.echo(f"error: {exc}", err=True)
+        if undo_failed:
+            typer.echo("error: an undo failed; check the host", err=True)
+        raise typer.Exit(code=3 if undo_failed else 2) from exc
     except ApplyError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if result.run is None:
         return
-    for change in result.run.changes:
-        if change.status not in {ChangeStatus.READY, ChangeStatus.NOOP}:
-            detail = f" ({change.error})" if change.error else ""
-            typer.echo(f"{change.index:>2}. {change.status.value}: {change.rule_id}{detail}")
+    undo_failed = show(result.run)
     if recorders:
         typer.echo(f"Run recorded in {recorders[0].directory}")
-    if any(change.status == ChangeStatus.UNDO_FAILED for change in result.run.changes):
+    if undo_failed:
         typer.echo("error: an undo failed; check the host and rollback.sh", err=True)
         raise typer.Exit(code=3)
 
@@ -669,7 +684,7 @@ def apply_undo(
     rollback_seconds: RollbackOption = 120,
 ) -> None:
     """Undo the applied changes of an earlier run, newest first (SSH changes guarded)."""
-    from egida.remediation.artifacts import RunRecorder, load_manifest
+    from egida.remediation.artifacts import RunRecorder, check_record_dir, load_manifest
     from egida.remediation.models import ChangeStatus
     from egida.remediation.session import ApplyError, undo
 
@@ -699,17 +714,26 @@ def apply_undo(
         finally:
             await executor.close()
 
+    acted = {change.index for change in run.applied}
     try:
+        # The record must be updatable, or it would no longer match the server.
+        check_record_dir(manifest.parent)
         undone = asyncio.run(session())
-    except (ApplyError, ValueError) as exc:
+    except (ApplyError, RunRecordError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
-    RunRecorder(manifest.parent).record(undone, {})
+    record_error: RunRecordError | None = None
+    try:
+        RunRecorder(manifest.parent).record_undo(undone, acted)
+    except RunRecordError as exc:
+        record_error = exc
     failed = [change for change in undone.changes if change.status == ChangeStatus.UNDO_FAILED]
     for change in failed:
         typer.echo(f"undo failed: {change.rule_id}: {change.error}", err=True)
-    if failed:
-        raise typer.Exit(code=3)
+    if record_error is not None:
+        typer.echo(f"error: {record_error}", err=True)
+    if failed or record_error is not None:
+        raise typer.Exit(code=3 if failed else 2)
     typer.echo("Every applied change was undone.")
 
 

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from egida.core.files import make_private_dir
 from egida.core.models import (
     AuditReport,
     AuditResult,
@@ -38,7 +39,12 @@ from egida.execution.ssh import (
     parse_proxy_jump,
 )
 from egida.platform.discovery import discover
-from egida.remediation.artifacts import RunRecorder, load_manifest, run_directory
+from egida.remediation.artifacts import (
+    RunRecorder,
+    check_record_dir,
+    load_manifest,
+    run_directory,
+)
 from egida.remediation.lockout import DEFAULT_WATCHDOG_SECONDS
 from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.remediation.session import ApplySession, Login, remediate, undo
@@ -337,7 +343,13 @@ class AuditSession:
         return self.settings.auth == "password" and any(c.affects_ssh for c in run.applied)
 
     async def undo(self, recorded: RecordedRun, credentials: ApplyCredentials) -> ApplyRun:
-        """Undo a recorded run, newest change first, and update its record."""
+        """Undo a recorded run, newest change first, and update its record.
+
+        A RunRecordError raised after the undo carries the undone run.
+        """
+        # The record must be updatable, or it would no longer match the server.
+        check_record_dir(recorded.manifest.parent)
+        acted = {change.index for change in recorded.run.applied}
         password = credentials.sudo_password
         undone = await undo(
             self._executor(),
@@ -346,7 +358,7 @@ class AuditSession:
             password_reader=lambda _prompt: password or "",
             login=self.login(credentials),
         )
-        RunRecorder(recorded.manifest.parent).record(undone, {})
+        RunRecorder(recorded.manifest.parent).record_undo(undone, acted)
         return undone
 
     async def plan(self, rules: list[AuditRule], credentials: ApplyCredentials) -> ApplySession:
@@ -367,6 +379,10 @@ class AuditSession:
         if session.run is not None:
             self.last_run = session.run
         return session
+
+    def check_record_dir(self) -> None:
+        """Raise RunRecordError now if an apply could not record its run for this host."""
+        check_record_dir(run_directory(self.runs_dir, self.run_host, "x").parent)
 
     async def _remediate(
         self,
@@ -511,7 +527,7 @@ class RecentStore:
             for item in servers
         ]
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            make_private_dir(self.path.parent)
             temporary = self.path.with_suffix(".tmp")
             descriptor = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
