@@ -69,6 +69,12 @@ def _mode(value: str) -> str:
     return format(int(value, 8), "o")
 
 
+#: Per-mount flags, as opposed to file system options such as a tmpfs ``size``.
+_VFS_FLAGS = frozenset(
+    {"nosuid", "suid", "nodev", "dev", "noexec", "exec", "nosymfollow", "symfollow"}
+)
+
+
 def _ok(stdout: str = "") -> ExecutionResult:
     return ExecutionResult(command="", stdout=stdout, return_code=0)
 
@@ -134,6 +140,14 @@ class FakeLinux(Executor):
                 continue
             for command in script[-1].split(" && "):
                 self._program(shlex.split(command), None)
+
+    def _fstab_options(self, path: str) -> list[str] | None:
+        fstab = self.files.get("/etc/fstab")
+        for line in (fstab.content if fstab else "").splitlines():
+            fields = line.split()
+            if len(fields) >= 4 and not fields[0].startswith("#") and fields[1] == path:
+                return fields[3].split(",")
+        return None
 
     def _systemctl(self, verb: str, names: list[str]) -> ExecutionResult:
         """One systemctl transaction over ``names``, as systemd orders it."""
@@ -306,16 +320,34 @@ class FakeLinux(Executor):
                 target = path if path in self.mounts else "/"
                 return _ok(f"{target} {','.join(self.mounts[target])}\n")
             case ["mount", "-o", options, path]:
+                # Only a path: like mount(8), also apply the options of its fstab entry.
                 head, _, flags = options.partition(",")
                 if head != "remount" or path not in self.mounts:
                     return _error(f"mount: {path}: mount point not mounted or bad option", 32)
+                entry = self._fstab_options(path)
+                listed = [*(entry or []), *flags.split(",")]
                 live = self.mounts[path]
-                for flag in flags.split(","):
+                for option in (option for option in listed if "=" in option):
+                    key = option.split("=")[0] + "="
+                    live[:] = [o for o in live if not o.startswith(key)] + [option]
+                for flag in (option for option in listed if option in _VFS_FLAGS):
                     opposite = flag[2:] if flag.startswith("no") else f"no{flag}"
                     if opposite in live:
                         live.remove(opposite)
                     if flag.startswith("no") and flag not in live:
                         live.append(flag)
+                return _ok()
+            case ["mount", "-o", options, _source, path]:
+                # Source and path: fstab is not read, and the per-mount flags become
+                # exactly those listed (an unlisted nosuid is cleared).
+                head, _, flags = options.partition(",")
+                if head != "remount" or path not in self.mounts:
+                    return _error(f"mount: {path}: mount point not mounted or bad option", 32)
+                listed = flags.split(",")
+                live = self.mounts[path]
+                live[:] = [o for o in live if o not in _VFS_FLAGS] + [
+                    flag for flag in listed if flag.startswith("no")
+                ]
                 return _ok()
             case ["cat", "--", "/etc/os-release"]:
                 return _ok(DEBIAN_OS_RELEASE)

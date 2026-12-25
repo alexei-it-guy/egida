@@ -51,8 +51,12 @@ def change(params: dict[str, object]) -> PlannedChange:
 @pytest.mark.parametrize(
     "command",
     [
+        "mount -o remount,rw,nosuid,nodev tmpfs /tmp",
+        "mount -o remount,rw,nosuid,nodev,noexec,nosymfollow shm /dev/shm",
+        "mount -o remount,rw tmpfs /tmp",
+        "mount -o remount,rw,noexec /dev/sda3 /tmp",
+        # The form 0.2.x recorded in undo steps, which an undo of such a run still runs.
         "mount -o remount,nosuid,nodev /tmp",
-        "mount -o remount,noexec /dev/shm",
         "mount -o remount,suid,dev /tmp",
         "tee -- /etc/fstab.egida-new",
         "mv -f -- /etc/fstab.egida-new /etc/fstab",
@@ -77,6 +81,19 @@ def test_mount_operations_accept_their_templates(command: str) -> None:
         "mount -t tmpfs tmpfs /tmp",
         "mount --bind /etc /tmp",
         "mount -o remount,nosuid /tmp/../etc",
+        "mount -o remount,rw,nosuid tmpfs /home",
+        "mount -o remount,ro,nosuid tmpfs /tmp",
+        "mount -o remount,nosuid tmpfs /tmp",
+        "mount -o remount,rw,rw tmpfs /tmp",
+        "mount -o remount,rw,nosuid,nosuid tmpfs /tmp",
+        "mount -o remount,rw,suid tmpfs /tmp",
+        "mount -o remount,rw,bind tmpfs /tmp",
+        "mount -o remount,rw,size=1G tmpfs /tmp",
+        "mount -o remount,rw -o /tmp",
+        "mount -o remount,rw ../etc /tmp",
+        "mount -o remount,rw /dev/../etc /tmp",
+        "mount -o remount,rw 'a;b' /tmp",
+        "mount -o remount,rw tmpfs /tmp /dev/shm",
         "umount /tmp",
         "rm -f -- /etc/fstab",
         "tee -- /etc/fstab",
@@ -172,9 +189,69 @@ async def test_undo_takes_away_only_the_flags_the_fix_added(tmp_path: Path) -> N
     recorder = RunRecorder(tmp_path)
     await remediate(host, [TMP], host="web01", apply=True, recorder=recorder.record)
     (applied,) = load_manifest(tmp_path / "manifest.json").applied
-    assert applied.undo[-1].command == "mount -o remount,dev /tmp"
+    assert applied.undo[-1].command == "mount -o remount,rw,nosuid tmpfs /tmp"
     await undo(host, load_manifest(tmp_path / "manifest.json"))
     assert "nosuid" in host.mounts["/tmp"] and "nodev" not in host.mounts["/tmp"]
+
+
+async def test_the_remount_changes_only_the_added_flags_not_the_fstab_options(
+    tmp_path: Path,
+) -> None:
+    # Found on Fedora: "mount -o remount,noexec /tmp" also applied the fstab entry's
+    # size=50 (a typo there), and /tmp shrank to 4k. Naming the source keeps fstab out.
+    host = tmp_host("tmpfs /tmp tmpfs nosuid,size=50 0 0\n")
+    host.mounts["/tmp"].append("nosuid")
+    before = list(host.mounts["/tmp"])
+    recorder = RunRecorder(tmp_path)
+    session = await remediate(
+        host, [TMP_NOEXEC], host="web01", apply=True, recorder=recorder.record
+    )
+    assert session.run is not None
+    (applied,) = session.run.changes
+    assert applied.status == ChangeStatus.APPLIED, applied.error
+    remount = "mount -o remount,rw,nosuid,noexec tmpfs /tmp"
+    assert any(command.endswith(remount) for command in host.commands)
+    assert host.mounts["/tmp"] == [*before, "noexec"]
+    await undo(host, load_manifest(tmp_path / "manifest.json"))
+    assert host.mounts["/tmp"] == before
+
+
+async def test_an_undo_recorded_by_0_2_still_runs(tmp_path: Path) -> None:
+    host = tmp_host()
+    recorder = RunRecorder(tmp_path)
+    await remediate(host, [TMP], host="web01", apply=True, recorder=recorder.record)
+    run = load_manifest(tmp_path / "manifest.json")
+    run.applied[0].undo[-1].command = "mount -o remount,suid,dev /tmp"
+    check_undo_steps(run)
+    undone = await undo(host, run)
+    assert [c.status for c in undone.changes] == [ChangeStatus.ROLLED_BACK]
+    assert not {"nosuid", "nodev"} & set(host.mounts["/tmp"])
+
+
+@pytest.mark.parametrize(
+    ("source", "options", "reason"),
+    [
+        ("tmpfs", ["ro", "relatime"], "read-only"),
+        ("a\\040b", ["rw"], "source EGIDA does not pass"),
+    ],
+)
+async def test_a_read_only_or_oddly_named_mount_is_blocked(
+    source: str, options: list[str], reason: str
+) -> None:
+    host = tmp_host()
+    host.mounts["/tmp"] = options
+    original = host._program
+
+    def program(argv: list[str], stdin: str | None) -> object:
+        result = original(argv, stdin)
+        if argv == ["cat", "--", "/proc/mounts"]:
+            result.stdout = result.stdout.replace("tmpfs /tmp", f"{source} /tmp")
+        return result
+
+    host._program = program  # type: ignore[method-assign,assignment]
+    (planned,) = (await remediate(host, [TMP], host="web01")).plan
+    assert planned.status == ChangeStatus.BLOCKED
+    assert reason in (planned.reason or "")
 
 
 async def test_live_flags_already_set_only_fstab_changes() -> None:
@@ -229,7 +306,7 @@ async def test_undo_manifest_may_only_remount_its_own_path(tmp_path: Path) -> No
     run = load_manifest(tmp_path / "manifest.json")
     check_undo_steps(run)
     other = run.model_copy(deep=True)
-    other.applied[0].undo[-1].command = "mount -o remount,suid /dev/shm"
+    other.applied[0].undo[-1].command = "mount -o remount,rw tmpfs /dev/shm"
     with pytest.raises(ValueError, match="another path"):
         check_undo_steps(other)
     retyped = run.model_copy(deep=True)

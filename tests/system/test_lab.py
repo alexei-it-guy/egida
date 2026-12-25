@@ -41,6 +41,8 @@ REVERSIBLE = [
     "services.cups-disabled",
     "filesystem.tmp-nosuid-nodev",
     "filesystem.dev-shm-nosuid-nodev",
+    "filesystem.tmp-noexec",
+    "filesystem.dev-shm-noexec",
 ]
 SSH_RULES = ["ssh.max-auth-tries", "ssh.x11-forwarding-disabled"]
 LIVE = {ChangeStatus.APPLIED, ChangeStatus.UNDO_FAILED}
