@@ -16,7 +16,7 @@ from egida.core.exceptions import RunRecordError
 from egida.core.files import make_private_dir
 from egida.evidence.sanitizer import sanitize
 from egida.execution.base import SAFE_PATH
-from egida.remediation.models import ApplyRun, ChangeStatus
+from egida.remediation.models import AppliedChange, ApplyRun, ChangeStatus
 
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -27,6 +27,14 @@ def run_directory(root: Path, host: str, run_id: str) -> Path:
 
 # Changes in these states are on the server; the others left it as it was.
 _ON_SERVER = frozenset({ChangeStatus.APPLIED, ChangeStatus.UNDO_FAILED})
+
+
+def _on_server(run: ApplyRun) -> list[AppliedChange]:
+    return [change for change in run.changes if change.status in _ON_SERVER]
+
+
+def _ids(changes: list[AppliedChange]) -> str:
+    return ", ".join(change.rule_id for change in changes)
 
 
 def _blocked_folder(path: Path) -> Path | None:
@@ -102,22 +110,58 @@ class RunRecorder:
         self.directory = directory
 
     def record(self, run: ApplyRun, local_files: dict[str, str]) -> None:
-        """Write the run directory; raises RunRecordError saying what the server holds."""
+        """Write the run directory during an apply.
+
+        Raises RunRecordError, carrying ``run``, that says what the server holds.
+        """
         try:
             self._write(run, local_files)
         except OSError as exc:
-            on_server = [c for c in run.changes if c.status in _ON_SERVER]
+            on_server = _on_server(run)
             if on_server:
                 state = (
-                    f"{len(on_server)} change(s) are already applied on the server and not "
-                    f"recorded here; their backups are in {run.backup_dir} on the server."
+                    f"{len(on_server)} change(s) are applied on the server ({_ids(on_server)}) "
+                    "and the record may not list them all; their backups are in "
+                    f"{run.backup_dir} on the server. EGIDA stopped there: no further change "
+                    "was made."
                 )
             else:
                 state = "Nothing is changed on the server."
-            raise RunRecordError(
-                f"could not write the local run record in {self.directory} "
-                f"({_reason(exc, self.directory)}). {state} {_access_hint(self.directory)}"
-            ) from exc
+            raise self._error(exc, state, run) from exc
+
+    def record_undo(self, run: ApplyRun, acted: set[int]) -> None:
+        """Rewrite the run directory after an undo of the changes numbered ``acted``.
+
+        Raises RunRecordError, carrying ``run``, that says what the undo changed.
+        """
+        try:
+            self._write(run, {})
+        except OSError as exc:
+            reverted = [
+                c for c in run.changes if c.index in acted and c.status == ChangeStatus.ROLLED_BACK
+            ]
+            parts = []
+            if reverted:
+                parts.append(
+                    f"The undo reverted {len(reverted)} change(s) on the server "
+                    f"({_ids(reverted)}), but manifest.json and rollback.sh still list them "
+                    "as applied: do not run that rollback.sh or undo this run again."
+                )
+            else:
+                parts.append("The undo reverted nothing on the server.")
+            if still := _on_server(run):
+                parts.append(
+                    f"{len(still)} change(s) are still applied on the server ({_ids(still)}); "
+                    f"their backups are in {run.backup_dir} on the server."
+                )
+            raise self._error(exc, " ".join(parts), run) from exc
+
+    def _error(self, exc: OSError, state: str, run: ApplyRun) -> RunRecordError:
+        return RunRecordError(
+            f"could not write the local run record in {self.directory} "
+            f"({_reason(exc, self.directory)}). {state} {_access_hint(self.directory)}",
+            run,
+        )
 
     def _write(self, run: ApplyRun, local_files: dict[str, str]) -> None:
         _private_dir(self.directory)

@@ -13,8 +13,8 @@ from egida.core.exceptions import TargetConnectionError
 from egida.core.models import PrivilegeMode
 from egida.execution.base import ExecutionResult
 from egida.execution.ssh import HostKeyProbe
-from egida.remediation.artifacts import load_manifest
-from egida.remediation.models import ChangeStatus, PlannedChange
+from egida.remediation.artifacts import RunRecorder, load_manifest
+from egida.remediation.models import ApplyRun, ChangeStatus, PlannedChange
 from egida.rules.catalogue import select_rules
 from egida.tui.app import EgidaApp
 from egida.tui.audit import AuditScreen, command_line
@@ -528,6 +528,59 @@ async def test_undo_now_after_apply_restores_the_host(linux: FakeLinux, tmp_path
         console = "\n".join(line.plain for line in app.console_lines)
         assert "deshacer kernel.aslr-enabled: rolled-back" in console
         assert "sudo-secret" not in console
+
+
+def _fail_record_from_now(monkeypatch: pytest.MonkeyPatch, *, when_applied: bool) -> None:
+    """Make every later record write fail (only once a change is applied, if asked)."""
+    real_write = RunRecorder._write
+
+    def write(self: RunRecorder, run: ApplyRun, local_files: dict[str, Any]) -> None:
+        if when_applied and not run.applied:
+            real_write(self, run, local_files)
+            return
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(RunRecorder, "_write", write)
+
+
+async def test_a_record_failing_after_a_change_still_shows_it(
+    linux: FakeLinux, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _fail_record_from_now(monkeypatch, when_applied=True)
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _mark_aslr(pilot, app)
+        await pilot.press("a")
+        await pilot.pause()
+        await _give_sudo(app, pilot)
+        assert isinstance(app.screen, PlanDialog)
+        app.screen.query_one("#apply-now", Button).press()
+        await _settle(app, pilot)
+
+        assert isinstance(app.screen, AuditScreen)  # no result dialog offering an undo
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "kernel.aslr-enabled: applied" in console
+        assert "1 change(s) are applied on the server (kernel.aslr-enabled)" in console
+        assert "Registro local" not in str(app.screen.query_one("#backups-view", Static).content)
+    assert linux.sysctl["kernel.randomize_va_space"] == "2"
+
+
+async def test_an_undo_whose_record_fails_still_shows_what_it_did(
+    linux: FakeLinux, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app = EgidaApp(root=ROOT, recents=RecentStore(None), runs_dir=tmp_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _apply_aslr(app, pilot)
+        _fail_record_from_now(monkeypatch, when_applied=False)
+        app.screen.query_one("#undo-now", Button).press()
+        await _settle(app, pilot)
+        await _give_undo_sudo(app, pilot)
+
+        assert isinstance(app.screen, AuditScreen)
+        console = "\n".join(line.plain for line in app.console_lines)
+        assert "deshacer kernel.aslr-enabled: rolled-back" in console
+        assert "The undo reverted 1 change(s) on the server (kernel.aslr-enabled)" in console
+    assert linux.sysctl["kernel.randomize_va_space"] == "0"
 
 
 async def test_undo_key_lists_this_hosts_runs_and_undoes_one(

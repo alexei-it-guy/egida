@@ -343,9 +343,13 @@ class AuditSession:
         return self.settings.auth == "password" and any(c.affects_ssh for c in run.applied)
 
     async def undo(self, recorded: RecordedRun, credentials: ApplyCredentials) -> ApplyRun:
-        """Undo a recorded run, newest change first, and update its record."""
+        """Undo a recorded run, newest change first, and update its record.
+
+        A RunRecordError raised after the undo carries the undone run.
+        """
         # The record must be updatable, or it would no longer match the server.
         check_record_dir(recorded.manifest.parent)
+        acted = {change.index for change in recorded.run.applied}
         password = credentials.sudo_password
         undone = await undo(
             self._executor(),
@@ -354,7 +358,7 @@ class AuditSession:
             password_reader=lambda _prompt: password or "",
             login=self.login(credentials),
         )
-        RunRecorder(recorded.manifest.parent).record(undone, {})
+        RunRecorder(recorded.manifest.parent).record_undo(undone, acted)
         return undone
 
     async def plan(self, rules: list[AuditRule], credentials: ApplyCredentials) -> ApplySession:

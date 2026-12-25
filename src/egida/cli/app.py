@@ -637,23 +637,35 @@ def apply_ssh(
         finally:
             await executor.close()
 
+    def show(run: "ApplyRun") -> bool:
+        """Print every change that did something; True when an undo failed."""
+        for change in run.changes:
+            if change.status not in {ChangeStatus.READY, ChangeStatus.NOOP}:
+                detail = f" ({change.error})" if change.error else ""
+                typer.echo(f"{change.index:>2}. {change.status.value}: {change.rule_id}{detail}")
+        return any(change.status == ChangeStatus.UNDO_FAILED for change in run.changes)
+
     try:
         if not dry_run:
             # Before connecting: an apply that cannot record its run must not start.
             check_record_dir(run_directory(runs_dir, audit_target.host, "x").parent)
         result = asyncio.run(session())
-    except (ApplyError, RunRecordError) as exc:
+    except RunRecordError as exc:
+        # The record failed partway: still say what each change did to the server.
+        undo_failed = exc.run is not None and show(exc.run)
+        typer.echo(f"error: {exc}", err=True)
+        if undo_failed:
+            typer.echo("error: an undo failed; check the host", err=True)
+        raise typer.Exit(code=3 if undo_failed else 2) from exc
+    except ApplyError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if result.run is None:
         return
-    for change in result.run.changes:
-        if change.status not in {ChangeStatus.READY, ChangeStatus.NOOP}:
-            detail = f" ({change.error})" if change.error else ""
-            typer.echo(f"{change.index:>2}. {change.status.value}: {change.rule_id}{detail}")
+    undo_failed = show(result.run)
     if recorders:
         typer.echo(f"Run recorded in {recorders[0].directory}")
-    if any(change.status == ChangeStatus.UNDO_FAILED for change in result.run.changes):
+    if undo_failed:
         typer.echo("error: an undo failed; check the host and rollback.sh", err=True)
         raise typer.Exit(code=3)
 
@@ -702,19 +714,26 @@ def apply_undo(
         finally:
             await executor.close()
 
+    acted = {change.index for change in run.applied}
     try:
         # The record must be updatable, or it would no longer match the server.
         check_record_dir(manifest.parent)
         undone = asyncio.run(session())
-        RunRecorder(manifest.parent).record(undone, {})
     except (ApplyError, RunRecordError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
+    record_error: RunRecordError | None = None
+    try:
+        RunRecorder(manifest.parent).record_undo(undone, acted)
+    except RunRecordError as exc:
+        record_error = exc
     failed = [change for change in undone.changes if change.status == ChangeStatus.UNDO_FAILED]
     for change in failed:
         typer.echo(f"undo failed: {change.rule_id}: {change.error}", err=True)
-    if failed:
-        raise typer.Exit(code=3)
+    if record_error is not None:
+        typer.echo(f"error: {record_error}", err=True)
+    if failed or record_error is not None:
+        raise typer.Exit(code=3 if failed else 2)
     typer.echo("Every applied change was undone.")
 
 

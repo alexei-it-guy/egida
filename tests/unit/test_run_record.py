@@ -1,12 +1,15 @@
 """The local run record: clear errors when it cannot be written, checked before changes."""
 
 import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from egida.core import files
 from egida.core.exceptions import RunRecordError
 from egida.core.files import make_private_dir
 from egida.remediation.artifacts import RunRecorder, check_record_dir
@@ -85,8 +88,34 @@ def test_a_record_that_fails_after_changes_says_where_their_backups_are(blocked:
         RunRecorder(blocked).record(run, {})
 
     message = str(error.value)
-    assert "2 change(s) are already applied on the server" in message
+    assert "2 change(s) are applied on the server (x.1, x.3)" in message
     assert "/var/backups/egida/20261222T173638Z" in message
+    assert "no further change was made" in message
+    assert error.value.run is run  # the caller can still show every change
+
+
+def test_a_record_that_fails_after_an_undo_says_what_the_undo_reverted(blocked: Path) -> None:
+    # 1 was rolled back when it was applied; the undo acted on 2 (reverted) and 3 (failed).
+    run = _run(ChangeStatus.ROLLED_BACK, ChangeStatus.ROLLED_BACK, ChangeStatus.UNDO_FAILED)
+
+    with pytest.raises(RunRecordError) as error:
+        RunRecorder(blocked).record_undo(run, {2, 3})
+
+    message = str(error.value)
+    assert "Nothing is changed on the server" not in message
+    assert "The undo reverted 1 change(s) on the server (x.2)" in message
+    assert "still list them as applied: do not run that rollback.sh" in message
+    assert "1 change(s) are still applied on the server (x.3)" in message
+    assert error.value.run is run
+
+
+def test_an_undo_that_reverted_nothing_says_so(blocked: Path) -> None:
+    with pytest.raises(RunRecordError) as error:
+        RunRecorder(blocked).record_undo(_run(ChangeStatus.APPLIED), {1})
+
+    message = str(error.value)
+    assert "The undo reverted nothing on the server" in message
+    assert "1 change(s) are still applied on the server (x.1)" in message
 
 
 def test_the_record_folder_is_checked_without_leaving_anything(
@@ -101,14 +130,60 @@ def test_the_record_folder_is_checked_without_leaving_anything(
         check_record_dir(blocked.parent)
 
 
-@pytest.mark.parametrize(("system", "mode"), [("win32", None), ("linux", 0o700)])
-def test_private_folders_skip_the_owner_only_acl_on_windows(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str, mode: int | None
-) -> None:
+def test_private_folders_are_0700_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(Path, "mkdir", lambda _self, **kwargs: calls.append(kwargs))
 
-    make_private_dir(tmp_path / "EGIDA", system=system)
+    make_private_dir(tmp_path / "EGIDA", system="linux")
 
-    assert calls[0].get("mode") == mode
-    assert calls[0]["parents"] and calls[0]["exist_ok"]
+    assert calls == [{"parents": True, "exist_ok": True, "mode": 0o700}]
+
+
+def test_on_windows_the_first_new_folder_gets_the_private_acl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    restricted: list[Path] = []
+    monkeypatch.setattr(files, "restrict_to_user", restricted.append)
+    existing = tmp_path / "existing"
+    existing.mkdir()
+
+    make_private_dir(existing / "EGIDA" / "runs" / "web01", system="win32")
+    make_private_dir(existing / "EGIDA" / "runs" / "web02", system="win32")
+    make_private_dir(existing, system="win32")
+
+    # Only the top folder each call created; what is inside inherits it, and a folder
+    # that already existed (even a user-chosen --runs-dir) keeps its own ACL.
+    assert restricted == [existing / "EGIDA", existing / "EGIDA" / "runs" / "web02"]
+    assert (existing / "EGIDA" / "runs" / "web01").is_dir()
+
+
+def test_on_windows_a_folder_that_cannot_be_made_private_is_not_left_behind(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def refuse(_folder: Path) -> None:
+        raise OSError("icacls.exe could not make the folder private")
+
+    monkeypatch.setattr(files, "restrict_to_user", refuse)
+
+    with pytest.raises(OSError, match="could not make the folder private"):
+        make_private_dir(tmp_path / "EGIDA" / "runs", system="win32")
+
+    # A later call must not find it and take it as private.
+    assert not (tmp_path / "EGIDA").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
+def test_on_windows_the_folder_acl_grants_only_the_user_system_and_administrators(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "EGIDA"
+    make_private_dir(folder / "runs", system="win32")
+
+    for path in (folder, folder / "runs"):
+        icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+        listing = subprocess.run(
+            [str(icacls), str(path)], capture_output=True, check=True
+        ).stdout.decode("utf-8", errors="replace")
+        entries = [line for line in listing.splitlines() if ":(" in line]
+        assert len(entries) == 3, listing  # the user, SYSTEM, Administrators: nobody else
+    (folder / "runs" / "manifest.json").write_text("{}", encoding="utf-8")

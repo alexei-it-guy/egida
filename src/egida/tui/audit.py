@@ -21,7 +21,7 @@ from textual.widgets import (
     Tree,
 )
 
-from egida.core.exceptions import EgidaError
+from egida.core.exceptions import EgidaError, RunRecordError
 from egida.core.models import AuditResult, AuditRule, ResultStatus
 from egida.execution.base import ExecutionResult
 from egida.remediation.artifacts import load_manifest
@@ -671,6 +671,12 @@ class AuditScreen(Screen[None]):
             changes = counted(ready, "cambio", "cambios")
             self._info(f"Aplicando {changes} con copia de seguridad y verificación…", GOLD)
             session = await self.session.apply(rules, approved, credentials)
+        except RunRecordError as exc:
+            # The record failed partway: still show what each change did to the server.
+            if exc.run is not None:
+                self._show_run(exc.run, recorded=False)
+            self._apply_failed("El registro local no pudo escribirse", exc)
+            return
         except Exception as exc:  # noqa: BLE001 - report and keep the session usable
             self._apply_failed("El modo aplicar se detuvo", exc)
             return
@@ -737,11 +743,25 @@ class AuditScreen(Screen[None]):
             changes = counted(recorded.applied, "cambio", "cambios")
             self._info(f"Deshaciendo {changes} de {recorded.run.run_id}…", GOLD)
             undone = await self.session.undo(recorded, credentials)
+        except RunRecordError as exc:
+            # The undo ran but its record failed: still show what each undo did.
+            if exc.run is not None:
+                self._show_undo(exc.run, acted, recorded=False)
+            self._apply_failed("El registro local no pudo actualizarse", exc)
+            return
         except Exception as exc:  # noqa: BLE001 - report and keep the session usable
             self._apply_failed("No se pudo deshacer", exc)
             return
         finally:
             self._set_busy(False)
+        undone = self._show_undo(undone, acted)
+        self.app.push_screen(
+            ApplyResultDialog(undone, recorded.manifest.parent, undo=True),
+            lambda _closed: self.action_reaudit(),
+        )
+
+    def _show_undo(self, undone: ApplyRun, acted: set[int], *, recorded: bool = True) -> ApplyRun:
+        """Log what the undo did to the changes numbered ``acted``; returns only those."""
         undone = undone.model_copy(
             update={"changes": [c for c in undone.changes if c.index in acted]}
         )
@@ -750,13 +770,11 @@ class AuditScreen(Screen[None]):
             detail = f" ({change.error})" if change.error else ""
             self._info(f"deshacer {change.rule_id}: {change.status.value}{detail}", style)
         if any(change.status == ChangeStatus.UNDO_FAILED for change in undone.changes):
-            self.notify("Un deshacer falló: revisa rollback.sh.", severity="error", timeout=30)
-        self.app.push_screen(
-            ApplyResultDialog(undone, recorded.manifest.parent, undo=True),
-            lambda _closed: self.action_reaudit(),
-        )
+            where = "rollback.sh" if recorded else "el servidor"
+            self.notify(f"Un deshacer falló: revisa {where}.", severity="error", timeout=30)
+        return undone
 
-    def _show_run(self, run: ApplyRun) -> None:
+    def _show_run(self, run: ApplyRun, *, recorded: bool = True) -> None:
         for change in run.changes:
             if change.status == ChangeStatus.NOOP:
                 continue
@@ -764,7 +782,7 @@ class AuditScreen(Screen[None]):
             detail = f" ({change.error})" if change.error else ""
             self._info(f"{change.rule_id}: {change.status.value}{detail}", style)
         text = Text()
-        directory = self.session.last_run_dir
+        directory = self.session.last_run_dir if recorded else None
         if directory is not None:
             text.append("Registro local: ", style="dim")
             text.append(f"{directory}\n")
@@ -775,7 +793,8 @@ class AuditScreen(Screen[None]):
                 text.append(f"  {backup.path} → {backup.server_copy}\n")
         self.query_one("#backups-view", Static).update(text)
         if any(change.status == ChangeStatus.UNDO_FAILED for change in run.changes):
-            self.notify("Un deshacer falló: revisa rollback.sh.", severity="error", timeout=30)
+            where = "rollback.sh" if recorded else "el servidor"
+            self.notify(f"Un deshacer falló: revisa {where}.", severity="error", timeout=30)
 
     def _apply_failed(self, what: str, exc: Exception) -> None:
         known = isinstance(exc, EgidaError | OSError | ValueError | RuntimeError)
