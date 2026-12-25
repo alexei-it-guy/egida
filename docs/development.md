@@ -92,7 +92,14 @@ On systemd hosts the watchdog runs as a transient unit (`egida-watchdog-<run>-NN
   SELinux stays enforcing: the backups and staging copies keep their labels
   (`cp -a`, next to the target). For the `service_state` fixes install the services
   (`dnf install avahi cups`; Workstation ships both). `/tmp` is a `tmp.mount` tmpfs with no
-  `/etc/fstab` entry, so `mount_options` is blocked there, as it should be.
+  `/etc/fstab` entry, so `mount_options` is blocked there, as it should be. To exercise
+  it, give both mounts an entry with the options they already have, then
+  `systemctl daemon-reload`, and remove the lines afterwards (or restore the snapshot):
+
+  ```
+  tmpfs /tmp     tmpfs mode=1777,strictatime,nosuid,nodev,size=50%,nr_inodes=1m 0 0
+  tmpfs /dev/shm tmpfs nosuid,nodev 0 0
+  ```
 - Point `NAME_IP` at the VM, not at the hypervisor (often the lab network's `.1`). Tests
   that change the host fail on bare metal (`systemd-detect-virt` says `none`) unless
   `EGIDA_LAB_BARE_METAL=1`.

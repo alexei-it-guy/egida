@@ -170,7 +170,7 @@ templates with typed placeholders:
 | `sysctl` | `/etc/sysctl.d/99-zz-egida-hardening.conf` (sorted after the distribution's files) and `sysctl -w` | restore or remove the file, `sysctl -w` the old value |
 | `login_defs` | `/etc/login.defs` | restore the backup |
 | `sshd_option` | EGIDA's block at the top of `/etc/ssh/sshd_config`, guarded (below) | restore the backup and reload, guarded |
-| `mount_options` | `mount -o remount,<flags>` now, then the options field of the path's `/etc/fstab` entry | restore the backup, remount with the opposite of the flags it added |
+| `mount_options` | `mount -o remount,rw,<live flags>,<added> <source> <path>` now, then the options field of the path's `/etc/fstab` entry | restore the backup, remount with the flags the mount had |
 | `service_state` | one `systemctl disable` and one `systemctl stop` with all the service's units (sockets, paths and the service in one transaction); OpenRC `rc-update del` per runlevel and `rc-service stop` | enable and start only the units it changed, re-add the runlevels |
 
 Files are rewritten through a staging copy (`cp -a` keeps owner, mode and SELinux
@@ -182,7 +182,13 @@ context, `tee` fills it from stdin, `mv -f` replaces the target), and backed up 
 `/etc/fstab` entry; otherwise the change is blocked, because mounting a new `/tmp` would
 hide the files in it and break open sockets. Only the options field of that entry
 changes. The remount runs first, so a container that refuses it fails with nothing to
-undo. systemd notices the edited `/etc/fstab` at the next `daemon-reload` or boot; the
+undo. It names the source as well as the path, because `mount -o remount,<flags> <path>`
+also applies the path's `/etc/fstab` options (on Fedora a mistyped `size=50` there shrank
+`/tmp` to 4k). With both, mount(8) sets exactly the per-mount flags listed, so the live
+`nosuid`, `nodev`, `noexec` and `nosymfollow` are repeated (`operations.REMOUNT_FLAGS`);
+file system options such as a tmpfs `size` are left alone. A read-only mount is blocked.
+Undo steps recorded by 0.2.x (`mount -o remount,<opposites> <path>`) stay allowed so those
+runs can still be undone. systemd notices the edited `/etc/fstab` at the next `daemon-reload` or boot; the
 live mount already has the flags.
 
 `service_state` acts only on the services in `operations.SERVICES` (avahi-daemon, cups,

@@ -555,14 +555,20 @@ class ServiceStateHandler:
         return Prepared(steps=found.steps, undo=found.undo)
 
 
-def live_mount_options(proc_mounts: str, path: str) -> list[str] | None:
-    """Options of the mount on ``path`` from /proc/mounts (the last one wins); None if none."""
-    options = None
+def live_mount(proc_mounts: str, path: str) -> tuple[str, list[str]] | None:
+    """Source and options of the mount on ``path`` from /proc/mounts (the last one wins)."""
+    mount = None
     for line in proc_mounts.splitlines():
         fields = line.split()
         if len(fields) >= 4 and fields[1] == path:
-            options = fields[3].split(",")
-    return options
+            mount = fields[0], fields[3].split(",")
+    return mount
+
+
+def live_mount_options(proc_mounts: str, path: str) -> list[str] | None:
+    """Options of the mount on ``path`` from /proc/mounts; None if it is not a mount."""
+    mount = live_mount(proc_mounts, path)
+    return mount[1] if mount else None
 
 
 def set_mount_options(content: str, path: str, add: list[str]) -> str:
@@ -575,8 +581,9 @@ def set_mount_options(content: str, path: str, add: list[str]) -> str:
             found.append(position)
     if not found:
         raise FixError(
-            f"/etc/fstab has no entry for {path}: add one by hand (a tmpfs line, or "
-            f"systemctl enable tmp.mount for /tmp) and run the fix again"
+            f"/etc/fstab has no entry for {path}, so the change would not survive a reboot "
+            f"(systemd often mounts {path} without one): add a line for it by hand, with "
+            f"the options it has now, and run the fix again"
         )
     if len(found) > 1:
         raise FixError(f"/etc/fstab has {len(found)} entries for {path}; fix it by hand")
@@ -595,8 +602,10 @@ def set_mount_options(content: str, path: str, add: list[str]) -> str:
 class MountOptionsHandler:
     """Add nosuid/nodev/noexec to /tmp or /dev/shm: remount now, keep it in /etc/fstab.
 
-    Only an existing, separate mount with its own /etc/fstab entry is changed. Making /tmp a
-    new mount would hide what is in it and break open sockets, so that stays manual.
+    Only an existing, separate, writable mount with its own /etc/fstab entry is changed.
+    Making /tmp a new mount would hide what is in it and break open sockets, so that stays
+    manual. The remount names the source and repeats the live flags: mount(8) then leaves
+    the fstab entry out, so nothing but the added flags changes now (see REMOUNT_FLAGS).
     """
 
     fix_type = "mount_options"
@@ -617,19 +626,23 @@ class MountOptionsHandler:
         return path, [str(flag) for flag in add]
 
     @staticmethod
-    async def _live(ctx: FixContext, path: str) -> list[str]:
+    async def _live(ctx: FixContext, path: str) -> tuple[str, list[str]]:
         result = await ctx.read("cat -- /proc/mounts")
-        options = live_mount_options(result.stdout, path)
-        if result.return_code != 0 or options is None:
+        mount = live_mount(result.stdout, path) if result.return_code == 0 else None
+        if mount is None:
             raise FixError(
                 f"{path} is not a separate mount; making it one is a manual change "
                 f"(it would hide the files in it and break open sockets)"
             )
-        return options
+        if "ro" in mount[1]:
+            raise FixError(f"{path} is mounted read-only; EGIDA does not remount it")
+        if not ops.PLACEHOLDERS["mount_source"](mount[0]):
+            raise FixError(f"{path} is mounted from a source EGIDA does not pass to mount")
+        return mount
 
     async def plan(self, ctx: FixContext, change: PlannedChange) -> PlannedChange:
         path, add = self._params(change)
-        live = await self._live(ctx, path)
+        _source, live = await self._live(ctx, path)
         before = await ctx.planned_file(ops.FSTAB)
         if before is None:
             raise FixError(f"{ops.FSTAB} does not exist")
@@ -647,7 +660,7 @@ class MountOptionsHandler:
 
     async def prepare(self, ctx: FixContext, change: PlannedChange) -> Prepared:
         path, add = self._params(change)
-        live = await self._live(ctx, path)
+        source, live = await self._live(ctx, path)
         before = await ctx.read_file(ops.FSTAB)
         if before is None:
             raise FixError(f"{ops.FSTAB} does not exist")
@@ -660,16 +673,16 @@ class MountOptionsHandler:
         )
         if missing:
             # The live mount first: where remounting is not allowed (containers) it fails
-            # before /etc/fstab changes, so there is nothing to undo.
-            flags = ",".join(missing)
-            undo = ",".join(ops.MOUNT_FLAGS[flag] for flag in missing)
-            prepared.steps.insert(
-                0, Step(command=ops.operation("mount", "-o", f"remount,{flags}", path))
-            )
-            prepared.undo.append(
-                Step(command=ops.operation("mount", "-o", f"remount,{undo}", path))
-            )
+            # before /etc/fstab changes, so there is nothing to undo. The undo puts back
+            # exactly the flags the mount had.
+            kept = [flag for flag in live if flag in ops.REMOUNT_FLAGS]
+            prepared.steps.insert(0, Step(command=_remount(source, path, [*kept, *missing])))
+            prepared.undo.append(Step(command=_remount(source, path, kept)))
         return prepared
+
+
+def _remount(source: str, path: str, flags: list[str]) -> str:
+    return ops.operation("mount", "-o", ",".join(["remount", "rw", *flags]), source, path)
 
 
 HANDLERS: dict[str, FixHandler] = {

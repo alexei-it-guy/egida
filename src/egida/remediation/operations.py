@@ -29,6 +29,12 @@ MANAGED_FILES = frozenset({LOGIN_DEFS, SYSCTL_FILE, SSHD_CONFIG, FSTAB})
 #: its opposite, which only an undo uses to put back what the fix took away.
 MOUNT_POINTS = frozenset({"/tmp", "/dev/shm"})
 MOUNT_FLAGS = {"nosuid": "suid", "nodev": "dev", "noexec": "exec"}
+#: Per-mount flags a remount carries over from the live mount. Given both a source and a
+#: path, mount(8) ignores /etc/fstab and sets exactly the flags listed (``rw`` plus
+#: these), so every one the mount has must be repeated; file system options such as a
+#: tmpfs ``size`` are not flags and stay as they are.
+REMOUNT_FLAGS = ("nosuid", "nodev", "noexec", "nosymfollow")
+_MOUNT_SOURCE = re.compile(r"/?[A-Za-z0-9_][A-Za-z0-9_.:@+/-]{0,127}")
 STAGING_SUFFIX = ".egida-new"
 
 
@@ -107,6 +113,21 @@ def _remount_options(value: str) -> bool:
     )
 
 
+def _remount_flags(value: str) -> bool:
+    """``remount,rw`` and then any of ``REMOUNT_FLAGS``, once each."""
+    head, mode, *flags = value.split(",")
+    return (
+        head == "remount"
+        and mode == "rw"
+        and set(flags) <= set(REMOUNT_FLAGS)
+        and len(set(flags)) == len(flags)
+    )
+
+
+def _mount_source(value: str) -> bool:
+    return _MOUNT_SOURCE.fullmatch(value) is not None and ".." not in value.split("/")
+
+
 def _full(pattern: re.Pattern[str]) -> Callable[[str], bool]:
     return lambda value: pattern.fullmatch(value) is not None
 
@@ -130,6 +151,8 @@ PLACEHOLDERS: dict[str, Callable[[str], bool]] = {
     "openrc_service": lambda value: value in _OPENRC_SERVICES,
     "runlevel": _full(_RUNLEVEL),
     "remount_options": _remount_options,
+    "remount_flags": _remount_flags,
+    "mount_source": _mount_source,
     "mount_point": lambda value: value in MOUNT_POINTS,
 }
 
@@ -179,7 +202,12 @@ OPERATIONS: tuple[CommandSpec, ...] = (
     CommandSpec("rc-update del {openrc_service} {runlevel}", "remove it from a runlevel"),
     CommandSpec("rc-update add {openrc_service} {runlevel}", "add it back (undo)"),
     # mount_options: change the flags of a listed mount now; /etc/fstab keeps them at boot.
-    CommandSpec("mount -o {remount_options} {mount_point}", "remount with other flags"),
+    # Source and path both given, so mount(8) applies only these flags, not the fstab entry.
+    CommandSpec(
+        "mount -o {remount_flags} {mount_source} {mount_point}", "remount with these flags"
+    ),
+    # The form EGIDA 0.2.x recorded in undo steps; mount(8) also applies the fstab entry.
+    CommandSpec("mount -o {remount_options} {mount_point}", "remount (recorded undo)"),
 )
 
 #: Operations a recorded undo may contain; anything that arms, confirms or writes content
