@@ -12,12 +12,18 @@ with warnings.catch_warnings():
     import asyncssh
 
 import egida.execution.ssh as ssh_module
-from egida.core.exceptions import HostKeyValidationError, TargetConnectionError
+from egida.core.exceptions import (
+    HostKeyValidationError,
+    KeyPassphraseError,
+    TargetConnectionError,
+)
 from egida.execution.ssh import (
     SSHExecutor,
     _application_data_dir,
     enroll_unknown_host_keys,
     host_key_state,
+    key_is_encrypted,
+    load_client_key,
     parse_proxy_jump,
     probe_host_key,
 )
@@ -109,14 +115,37 @@ async def test_timeout_is_connection_error(known_hosts: str) -> None:
         await _executor(known_hosts, FakeConnector(TimeoutError()))
 
 
-async def test_connection_options_are_strict(known_hosts: str) -> None:
+@pytest.fixture
+def keys(tmp_path: Path) -> dict[str, str]:
+    """Private keys on disk: plain, encrypted (OpenSSH and PKCS#8), and not a key."""
+    paths = {}
+    formats = {
+        "plain": ("ssh-ed25519", "openssh", None),
+        "openssh": ("ssh-ed25519", "openssh", "kp-s3cret"),
+        "pkcs8": ("ecdsa-sha2-nistp256", "pkcs8-pem", "kp-s3cret"),
+    }
+    for name, (algorithm, form, passphrase) in formats.items():
+        key = asyncssh.generate_private_key(algorithm)
+        path = tmp_path / name
+        path.write_bytes(key.export_private_key(form, passphrase=passphrase))
+        paths[name] = str(path)
+    (tmp_path / "junk").write_text("not a key\n", encoding="utf-8")
+    paths["junk"] = str(tmp_path / "junk")
+    paths["missing"] = str(tmp_path / "missing")
+    return paths
+
+
+async def test_connection_options_are_strict(known_hosts: str, keys: dict[str, str]) -> None:
     connector = FakeConnector(FakeConnection())
-    executor = await _executor(known_hosts, connector, allow_agent=False, key_filename="/k")
+    executor = await _executor(
+        known_hosts, connector, allow_agent=False, key_filename=keys["plain"]
+    )
     _host, options = connector.calls[0]
     assert options["known_hosts"] == known_hosts
     assert options["agent_forwarding"] is False
     assert options["agent_path"] is None
-    assert options["client_keys"] == ["/k"]
+    (pair,) = options["client_keys"]
+    assert isinstance(pair, asyncssh.SSHKeyPair)
     assert options["keepalive_interval"] == 30
     assert options["config"] == []
     assert executor.host_key_fingerprint == "ssh-ed25519 SHA256:fake"
@@ -610,6 +639,128 @@ async def test_probe_ignores_the_users_openssh_known_hosts(
         probe = await probe_host_key("127.0.0.1", port, 3)
         assert probe.fingerprint.endswith(host_key.convert_to_public().get_fingerprint("sha256"))
         assert auth_attempts == []  # the key was never taken as trusted
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+# --- Encrypted private keys ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["openssh", "pkcs8"])
+def test_an_encrypted_key_is_decrypted_here_with_its_passphrase(
+    keys: dict[str, str], name: str
+) -> None:
+    assert key_is_encrypted(keys[name])
+    with pytest.raises(KeyPassphraseError, match="passphrase is needed") as needed:
+        load_client_key(keys[name])
+    assert needed.value.needed and needed.value.path == keys[name]
+    with pytest.raises(KeyPassphraseError, match="incorrect") as wrong:
+        load_client_key(keys[name], "wrong")
+    assert not wrong.value.needed
+    assert "wrong" not in str(wrong.value)
+    (pair,) = load_client_key(keys[name], "kp-s3cret")
+    assert isinstance(pair, asyncssh.SSHKeyPair)
+
+
+def test_a_plain_key_needs_no_passphrase(keys: dict[str, str]) -> None:
+    assert not key_is_encrypted(keys["plain"])
+    assert len(load_client_key(keys["plain"])) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "message"), [("junk", "not a private key"), ("missing", "could not read")]
+)
+def test_an_unreadable_key_is_a_connection_error_not_a_passphrase_one(
+    keys: dict[str, str], name: str, message: str
+) -> None:
+    for check in (lambda: key_is_encrypted(keys[name]), lambda: load_client_key(keys[name], "x")):
+        with pytest.raises(TargetConnectionError, match=message) as error:
+            check()
+        assert not isinstance(error.value, KeyPassphraseError)
+
+
+async def test_the_passphrase_never_reaches_asyncssh(
+    known_hosts: str, keys: dict[str, str]
+) -> None:
+    jump, target = FakeConnection(), FakeConnection()
+    connector = FakeConnector(jump, target)
+    await _executor(
+        known_hosts,
+        connector,
+        key_filename=keys["openssh"],
+        passphrase="kp-s3cret",
+        proxy_jump="bastion@gw",
+    )
+    for _host, options in connector.calls:
+        (pair,) = options["client_keys"]
+        assert isinstance(pair, asyncssh.SSHKeyPair)
+        assert "kp-s3cret" not in repr(options) and "passphrase" not in options
+
+
+async def test_a_wrong_passphrase_fails_before_any_connection(
+    known_hosts: str, keys: dict[str, str]
+) -> None:
+    connector = FakeConnector(FakeConnection(), FakeConnection())
+    for kwargs in ({}, {"proxy_jump": "bastion@gw"}):
+        with pytest.raises(KeyPassphraseError):
+            await _executor(
+                known_hosts, connector, key_filename=keys["openssh"], passphrase="no", **kwargs
+            )
+    assert connector.calls == []
+
+
+class _KeyServer(asyncssh.SSHServer):
+    def __init__(self, authorized: asyncssh.SSHKey) -> None:
+        self.authorized = authorized
+
+    def begin_auth(self, username: str) -> bool:
+        return True
+
+    def public_key_auth_supported(self) -> bool:
+        return True
+
+    def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
+        return username == "auditor" and key.public_data == self.authorized.public_data
+
+
+async def test_real_server_accepts_an_encrypted_key_with_its_passphrase(tmp_path: Path) -> None:
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    client_key = asyncssh.generate_private_key("ssh-ed25519")
+    key_path = tmp_path / "id_ed25519"
+    key_path.write_bytes(client_key.export_private_key("openssh", passphrase="kp-s3cret"))
+    public = client_key.convert_to_public()
+    server = await asyncssh.listen(
+        "127.0.0.1",
+        0,
+        server_host_keys=[host_key],
+        server_factory=lambda: _KeyServer(public),
+        process_factory=_handle,
+    )
+    port = server.sockets[0].getsockname()[1]
+    known = tmp_path / "known_hosts"
+    known.write_text(
+        f"[127.0.0.1]:{port} {host_key.export_public_key().decode()}", encoding="utf-8"
+    )
+
+    async def connector(host: str, **options: Any) -> Any:
+        options["agent_path"] = None
+        return await asyncssh.connect(host, **options)
+
+    try:
+        executor = await SSHExecutor.connect(
+            "127.0.0.1",
+            "auditor",
+            port=port,
+            known_hosts=str(known),
+            key_filename=str(key_path),
+            passphrase="kp-s3cret",
+            connector=connector,
+        )
+        try:
+            assert (await executor.run("uname -r")).stdout == "6.1.0-test\n"
+        finally:
+            await executor.close()
     finally:
         server.close()
         await server.wait_closed()

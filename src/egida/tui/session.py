@@ -1,8 +1,9 @@
 """TUI state that does not depend on Textual: connection settings, the audit session,
 apply mode and the list of recent servers.
 
-The TUI calls the same orchestrator and apply engine as the CLI, in process. Passwords are
-passed straight to the connection or to one apply call and never stored on these objects.
+The TUI calls the same orchestrator and apply engine as the CLI, in process. Passwords and
+key passphrases are passed straight to the connection or to one apply call and never
+stored on these objects.
 """
 
 import json
@@ -13,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from egida.core.exceptions import KeyPassphraseError, TargetConnectionError
 from egida.core.files import make_private_dir
 from egida.core.models import (
     AuditReport,
@@ -36,6 +38,8 @@ from egida.execution.base import (
 from egida.execution.ssh import (
     DEFAULT_KNOWN_HOSTS,
     enroll_unknown_host_keys,
+    key_is_encrypted,
+    load_client_key,
     parse_proxy_jump,
 )
 from egida.platform.discovery import discover
@@ -70,6 +74,7 @@ __all__ = [
     "ConsoleExecutor",
     "RecentServer",
     "RecentStore",
+    "check_key_passphrase",
     "enroll_unknown_host_keys",
     "parse_settings",
 ]
@@ -177,6 +182,33 @@ def parse_settings(
     )
 
 
+def check_key_passphrase(path: str, passphrase: str | None) -> str | None:
+    """The passphrase to use for ``path``: None if the key is not encrypted.
+
+    Checked here, by decrypting the local file, before anything reaches a server; raises
+    ValueError with a message for the user when it is missing or wrong.
+    """
+    try:
+        if not key_is_encrypted(path):
+            return None
+        load_client_key(path, passphrase or None)
+    except KeyPassphraseError as exc:
+        if exc.needed:
+            raise ValueError(f"La clave {path} está cifrada: escribe su passphrase.") from None
+        raise ValueError(f"La passphrase de la clave {path} no es correcta.") from None
+    except TargetConnectionError as exc:
+        raise ValueError(f"No se puede usar la clave: {exc}") from None
+    return passphrase
+
+
+def _encrypted(path: str | None) -> bool:
+    try:
+        return path is not None and key_is_encrypted(path)
+    except TargetConnectionError:
+        # Unreadable now: the new-connection test will fail and the change roll back.
+        return False
+
+
 @dataclass(frozen=True)
 class RecordedRun:
     """An apply run recorded on this workstation, as the undo list shows it."""
@@ -196,6 +228,8 @@ class ApplyCredentials:
     sudo_password: str | None = field(default=None, repr=False)
     #: For the anti-lockout new-connection test when the login uses a password.
     ssh_password: str | None = field(default=None, repr=False)
+    #: For the same test when the login uses an encrypted key.
+    key_passphrase: str | None = field(default=None, repr=False)
 
 
 def plan_signature(plan: list[PlannedChange]) -> list[tuple[str, str, str, str]]:
@@ -258,9 +292,12 @@ class AuditSession:
     def connected(self) -> bool:
         return self.executor is not None
 
-    async def open(self, password: str | None = None) -> None:
+    async def open(self, password: str | None = None, passphrase: str | None = None) -> None:
         raw = await connect(
-            self.settings.target(), allow_agent=self.settings.allow_agent, password=password
+            self.settings.target(),
+            allow_agent=self.settings.allow_agent,
+            password=password,
+            passphrase=passphrase,
         )
         self.executor = ConsoleExecutor(raw, self.listener)
 
@@ -299,16 +336,32 @@ class AuditSession:
             rule.flags.get("affects_ssh") for rule in rules
         )
 
+    def needs_key_passphrase(self, rules: list[AuditRule]) -> bool:
+        """The same test with an encrypted key needs its passphrase."""
+        return self._key_encrypted() and any(rule.flags.get("affects_ssh") for rule in rules)
+
+    def undo_needs_key_passphrase(self, run: ApplyRun) -> bool:
+        return self._key_encrypted() and any(c.affects_ssh for c in run.applied)
+
+    def _key_encrypted(self) -> bool:
+        return self.settings.auth == "key" and _encrypted(self.settings.key_filename)
+
     def login(self, credentials: ApplyCredentials) -> Login:
         """The anti-lockout new-connection test: same target, same credentials."""
         if self.settings.local:
             return Login(watchdog_seconds=DEFAULT_WATCHDOG_SECONDS)
         target, settings = self.settings.target(), self.settings
         password = credentials.ssh_password
+        passphrase = credentials.key_passphrase
 
         async def reconnect() -> str | None:
             try:
-                probe = await connect(target, allow_agent=settings.allow_agent, password=password)
+                probe = await connect(
+                    target,
+                    allow_agent=settings.allow_agent,
+                    password=password,
+                    passphrase=passphrase,
+                )
             except Exception as exc:  # noqa: BLE001 - any failure to log in again counts
                 return str(exc) or type(exc).__name__
             try:

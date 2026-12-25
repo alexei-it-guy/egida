@@ -12,6 +12,7 @@ from typing import Annotated
 
 import typer
 
+from egida.cli.keys import key_passphrase
 from egida.core.exceptions import EgidaError
 from egida.execution.ssh import (
     DEFAULT_KNOWN_HOSTS,
@@ -129,6 +130,8 @@ def hostkeys_add(
                 key_filename=str(key) if key else None,
                 allow_agent=not no_agent,
                 proxy_jump=proxy_jump,
+                # The key logs in to the jump host only; without one it is never read.
+                passphrase=key_passphrase(key) if proxy_jump else None,
             )
         )
     except EgidaError as exc:

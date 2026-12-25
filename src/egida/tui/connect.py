@@ -152,6 +152,14 @@ class ConnectScreen(Screen[None]):
                     yield RadioButton("Contraseña", id="auth-password")
                 yield Label("Fichero de clave", classes="lbl", id="key-label")
                 yield TextInput(placeholder="~/.ssh/id_ed25519", id="key")
+                yield Label(
+                    "Passphrase de la clave (si está cifrada; no se guarda)",
+                    classes="lbl",
+                    id="key-passphrase-label",
+                )
+                yield TextInput(
+                    password=True, id="key-passphrase", placeholder="vacía si no está cifrada"
+                )
                 yield Label("Contraseña SSH (no se guarda)", classes="lbl", id="password-label")
                 yield TextInput(password=True, id="password")
                 yield Label("Recientes / inventario", classes="lbl")
@@ -222,8 +230,10 @@ class ConnectScreen(Screen[None]):
         self._show_auth(AUTH_BUTTONS.get(str(event.pressed.id), "key"))
 
     def _show_auth(self, method: AuthMethod) -> None:
-        for widget_id in ("#key-label", "#key"):
+        for widget_id in ("#key-label", "#key", "#key-passphrase-label", "#key-passphrase"):
             self.query_one(widget_id).display = method == "key"
+        if method != "key":
+            self.query_one("#key-passphrase", Input).value = ""
         for widget_id in ("#password-label", "#password"):
             self.query_one(widget_id).display = method == "password"
         if method != "password":
@@ -326,15 +336,31 @@ class ConnectScreen(Screen[None]):
             return
         password_input = self.query_one("#password", Input)
         password = password_input.value if settings.auth == "password" else None
-        await self._open_session(settings, password, test_only=test_only)
+        passphrase = None
+        if settings.key_filename:
+            try:
+                # Locally, before the host key check: a wrong one never reaches a server.
+                passphrase = session_module.check_key_passphrase(
+                    settings.key_filename, self.query_one("#key-passphrase", Input).value
+                )
+            except ValueError as exc:
+                self._status(str(exc), RED)
+                return
+        await self._open_session(settings, password, test_only=test_only, passphrase=passphrase)
 
     async def _open_session(
-        self, settings: ConnectionSettings, password: str | None, *, test_only: bool
+        self,
+        settings: ConnectionSettings,
+        password: str | None,
+        *,
+        test_only: bool,
+        passphrase: str | None = None,
     ) -> None:
         """Verify the host key, connect and either test or start the audit.
 
         Every exception is handled here: an escaped exception would make Textual print a
-        traceback with local variables, and this frame holds the SSH password.
+        traceback with local variables, and this frame holds the SSH password and the key
+        passphrase.
         """
         self._set_busy(True)
         session: AuditSession | None = None
@@ -350,6 +376,7 @@ class ConnectScreen(Screen[None]):
                     key_filename=settings.key_filename,
                     allow_agent=settings.allow_agent,
                     proxy_jump=settings.proxy_jump,
+                    passphrase=passphrase,
                 )
                 if not accepted:
                     self._status(
@@ -358,9 +385,10 @@ class ConnectScreen(Screen[None]):
                     return
             self._status(f"Conectando con {settings.label}…", "dim")
             session = self.egida.new_session(settings)
-            await session.open(password)
-            password = None
+            await session.open(password, passphrase)
+            password = passphrase = None
             self.query_one("#password", Input).value = ""
+            self.query_one("#key-passphrase", Input).value = ""
             if test_only:
                 facts = await session.explore()
                 system = facts.distribution_name or facts.distribution or "SO desconocido"
@@ -379,7 +407,7 @@ class ConnectScreen(Screen[None]):
         except Exception as exc:  # noqa: BLE001 - never let a traceback show the password
             self._status(f"Error inesperado ({type(exc).__name__}).", RED)
         finally:
-            password = None
+            password = passphrase = None
             if session is not None:
                 try:
                     await session.close()

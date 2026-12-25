@@ -27,7 +27,11 @@ project describes the target system; this file describes what the code does toda
 subprocesses without a shell. `SSHExecutor.connect()` opens an AsyncSSH connection with
 EGIDA's persistent app-data `known_hosts` file by default (or a user-selected file),
 validated line by line, no agent forwarding, keepalives, an optional `USER@HOST[:PORT]`
-ProxyJump tunnel and no implicit `~/.ssh/config`. Each command uses its own channel, so
+ProxyJump tunnel and no implicit `~/.ssh/config`. A `--key` file is loaded locally with
+`load_client_key` (`execution/ssh.py`) and passed as a decrypted key pair; an encrypted key
+raises `KeyPassphraseError` until the right passphrase is given. The CLI asks for it in
+`cli/keys.py` (up to three tries, never with `--non-interactive`); the TUI checks it with
+`check_key_passphrase` before the host-key probe. Each command uses its own channel, so
 discovery and rules run concurrently through `gather_limited`, four at a time, below
 OpenSSH's default `MaxSessions` of 10. Results keep the rule order.
 
@@ -45,7 +49,7 @@ a non-executable program (126) and a sudo refusal. None of them is ever FAIL.
 not the CLI.
 
 - **Connection** (`tui/connect.py`): host, port, user, elevation mode, profile, jump host,
-  authentication (key file, agent or masked password) and a table of recent servers and
+  authentication (key file with an optional masked passphrase, agent or masked password) and a table of recent servers and
   imported inventory targets. Connecting runs `enroll_unknown_host_keys` first, then opens
   an `AuditSession` (`tui/session.py`). "Probar conexión" connects, discovers and closes.
 - **Audit** (`tui/audit.py`): a server bar with the steps Conexión → Exploración →
@@ -217,7 +221,8 @@ new-connection test (`Login.reconnect`) it is blocked at plan time.
 3. Activate (`mv -f`) and reload sshd (`ssh` or `sshd` unit, or `rc-service sshd reload`);
    open sessions survive a reload.
 4. Open a brand-new SSH connection from the workstation with the same target, key/agent
-   and host-key checks, and run `id -u`.
+   and host-key checks, and run `id -u`. An encrypted key's passphrase is kept in memory for
+   the run (the TUI asks for it in the apply dialog, next to the sudo password).
 5. Re-run the rule, write the marker, and read the live file back: if the watchdog got
    there first, the change counts as rolled back. EGIDA does not confirm with less than
    15 s left; it undoes instead of racing the timer.

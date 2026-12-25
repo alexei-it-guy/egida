@@ -11,8 +11,9 @@ The full plan lives in the design document of the Linux Hardening project.
 
 ## Phase 1 — foundations
 
-- SSH password authentication through the masked TUI field is implemented. Remaining:
-  encrypted keys, agent/Pageant, certificates, keyboard-interactive, multi-hop ProxyJump,
+- SSH password authentication through the masked TUI field is implemented. Encrypted private keys
+  are decrypted locally after a hidden passphrase prompt (CLI and TUI). Remaining:
+  agent/Pageant, certificates, keyboard-interactive, multi-hop ProxyJump,
   `~/.ssh/config` import and keyring.
 - First-use SSH host keys: explicit fingerprint acceptance and safe `known_hosts`
   enrollment are implemented in the TUI and in `egida hostkeys add` (typed `yes` at a

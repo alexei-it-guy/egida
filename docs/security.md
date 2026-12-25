@@ -64,6 +64,15 @@ changed keys are rejected, and the verified SHA256 fingerprint is recorded in th
 Agent forwarding is never requested, `--no-agent` disables agent keys, and `~/.ssh/config`
 is not read implicitly. A ProxyJump host is verified against the same store.
 
+An encrypted private key (`--key`, or the TUI key field) is decrypted on the workstation
+before any connection: EGIDA asks for its passphrase with a hidden prompt (`getpass` in the
+CLI, a masked field in the TUI), checks it locally, and hands AsyncSSH only the decrypted
+key object. The passphrase is never sent to a server, written to disk, logged or put in a
+report; it stays in memory only while it is needed (including the anti-lockout new
+connection test) and is then dropped. `--non-interactive` never prompts: an encrypted key
+is an operational error there, so load it into an SSH agent instead. OpenSSH-format
+encrypted keys need `bcrypt`, which EGIDA installs and bundles.
+
 Before a TUI SSH audit, EGIDA probes the target (and ProxyJump, when configured) without
 offering credentials. When keys are already stored for the host, the probe asks only for
 those key types, as a real connection does, so a server with several host keys (Ed25519,

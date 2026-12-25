@@ -16,8 +16,9 @@ datas = [
 binaries = []
 hiddenimports = []
 # Textual loads widgets and CSS lazily, Rich its unicode tables, AsyncSSH its
-# algorithms: collect them whole rather than chase each import.
-for package in ("egida", "textual", "rich", "asyncssh", "pygments"):
+# algorithms, and bcrypt (imported by AsyncSSH only when it decrypts an OpenSSH key):
+# collect them whole rather than chase each import.
+for package in ("egida", "textual", "rich", "asyncssh", "bcrypt", "pygments"):
     package_datas, package_binaries, package_imports = collect_all(package)
     datas += package_datas
     binaries += package_binaries

@@ -69,9 +69,20 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
         recorded.enroll.append(kwargs)
         return True
 
-    async def connect(target: Any, *, allow_agent: bool = True, password: str | None = None):
+    async def connect(
+        target: Any,
+        *,
+        allow_agent: bool = True,
+        password: str | None = None,
+        passphrase: str | None = None,
+    ) -> FakeHost:
         recorded.connect.append(
-            {"target": target, "allow_agent": allow_agent, "password": password}
+            {
+                "target": target,
+                "allow_agent": allow_agent,
+                "password": password,
+                "passphrase": passphrase,
+            }
         )
         return FakeHost({ASLR: ok("0\n")})
 
@@ -368,8 +379,21 @@ def linux(monkeypatch: pytest.MonkeyPatch, calls: _Calls) -> FakeLinux:
     """Every connection, the audit's and the anti-lockout probe's, reaches one host."""
     host = _linux()
 
-    async def connect(target: Any, *, allow_agent: bool = True, password: str | None = None):
-        calls.connect.append({"target": target, "allow_agent": allow_agent, "password": password})
+    async def connect(
+        target: Any,
+        *,
+        allow_agent: bool = True,
+        password: str | None = None,
+        passphrase: str | None = None,
+    ) -> FakeLinux:
+        calls.connect.append(
+            {
+                "target": target,
+                "allow_agent": allow_agent,
+                "password": password,
+                "passphrase": passphrase,
+            }
+        )
         return host
 
     monkeypatch.setattr(session_module, "connect", connect)

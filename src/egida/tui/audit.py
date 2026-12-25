@@ -608,6 +608,8 @@ class AuditScreen(Screen[None]):
         facts = self.session.facts
         needs_sudo = not self.session.settings.local and not (facts and facts.uid == 0)
         needs_ssh = self.session.needs_ssh_password(rules)
+        key = self.session.settings.key_filename
+        key = key if self.session.needs_key_passphrase(rules) else None
 
         def got(credentials: ApplyCredentials | None) -> None:
             if credentials is not None:
@@ -615,10 +617,11 @@ class AuditScreen(Screen[None]):
                     self._plan(rules, credentials, simulate), exclusive=True, group="apply"
                 )
 
-        if needs_sudo or needs_ssh:
-            self.app.push_screen(
-                ApplyAuthDialog(self.session.settings.label, sudo=needs_sudo, ssh=needs_ssh), got
+        if needs_sudo or needs_ssh or key:
+            dialog = ApplyAuthDialog(
+                self.session.settings.label, sudo=needs_sudo, ssh=needs_ssh, key=key
             )
+            self.app.push_screen(dialog, got)
         else:
             got(ApplyCredentials())
 
@@ -721,14 +724,16 @@ class AuditScreen(Screen[None]):
         facts = self.session.facts
         needs_sudo = not self.session.settings.local and not (facts and facts.uid == 0)
         needs_ssh = self.session.undo_needs_ssh_password(recorded.run)
+        key = self.session.settings.key_filename
+        key = key if self.session.undo_needs_key_passphrase(recorded.run) else None
 
         def got(credentials: ApplyCredentials | None) -> None:
             if credentials is not None:
                 self.run_worker(self._undo(recorded, credentials), exclusive=True, group="apply")
 
-        if needs_sudo or needs_ssh:
+        if needs_sudo or needs_ssh or key:
             dialog = ApplyAuthDialog(
-                self.session.settings.label, sudo=needs_sudo, ssh=needs_ssh, undo=True
+                self.session.settings.label, sudo=needs_sudo, ssh=needs_ssh, undo=True, key=key
             )
             self.app.push_screen(dialog, got)
         else:
