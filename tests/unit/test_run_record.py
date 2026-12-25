@@ -142,8 +142,13 @@ def test_private_folders_are_0700_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_
 def test_on_windows_the_first_new_folder_gets_the_private_acl(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    restricted: list[Path] = []
-    monkeypatch.setattr(files, "restrict_to_user", restricted.append)
+    created: list[Path] = []
+
+    def create(folder: Path) -> None:
+        folder.mkdir()
+        created.append(folder)
+
+    monkeypatch.setattr(files, "create_private_folder", create)
     existing = tmp_path / "existing"
     existing.mkdir()
 
@@ -153,23 +158,33 @@ def test_on_windows_the_first_new_folder_gets_the_private_acl(
 
     # Only the top folder each call created; what is inside inherits it, and a folder
     # that already existed (even a user-chosen --runs-dir) keeps its own ACL.
-    assert restricted == [existing / "EGIDA", existing / "EGIDA" / "runs" / "web02"]
+    assert created == [existing / "EGIDA", existing / "EGIDA" / "runs" / "web02"]
     assert (existing / "EGIDA" / "runs" / "web01").is_dir()
 
 
-def test_on_windows_a_folder_that_cannot_be_made_private_is_not_left_behind(
+def test_on_windows_a_folder_that_cannot_be_made_private_is_not_created(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def refuse(_folder: Path) -> None:
-        raise OSError("icacls.exe could not make the folder private")
+        raise OSError("could not read the current user's SID from whoami")
 
-    monkeypatch.setattr(files, "restrict_to_user", refuse)
+    monkeypatch.setattr(files, "create_private_folder", refuse)
 
-    with pytest.raises(OSError, match="could not make the folder private"):
+    with pytest.raises(OSError, match="SID"):
         make_private_dir(tmp_path / "EGIDA" / "runs", system="win32")
 
-    # A later call must not find it and take it as private.
+    # Nothing a later call could find and take as private.
     assert not (tmp_path / "EGIDA").exists()
+
+
+def test_the_windows_acl_is_protected_and_names_only_three_accounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(files, "_user_sid", lambda: "S-1-5-21-1-2-3-1001")
+
+    assert files.private_sddl() == (
+        "D:P(A;OICI;FA;;;S-1-5-21-1-2-3-1001)(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)"
+    )
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
@@ -186,4 +201,6 @@ def test_on_windows_the_folder_acl_grants_only_the_user_system_and_administrator
         ).stdout.decode("utf-8", errors="replace")
         entries = [line for line in listing.splitlines() if ":(" in line]
         assert len(entries) == 3, listing  # the user, SYSTEM, Administrators: nobody else
+        inherited = all("(I)" in line for line in entries)
+        assert inherited == (path != folder), listing  # nothing from above the top folder
     (folder / "runs" / "manifest.json").write_text("{}", encoding="utf-8")
