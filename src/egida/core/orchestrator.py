@@ -22,9 +22,16 @@ from egida.privileges.manager import PrivilegeManager
 
 
 async def connect(
-    target: AuditTarget, *, allow_agent: bool = True, password: str | None = None
+    target: AuditTarget,
+    *,
+    allow_agent: bool = True,
+    password: str | None = None,
+    passphrase: str | None = None,
 ) -> Executor:
-    """Open the executor for a target; raises EgidaError subclasses on failure."""
+    """Open the executor for a target; raises EgidaError subclasses on failure.
+
+    ``passphrase`` decrypts ``target.key_filename`` locally; it never reaches the server.
+    """
     if target.kind == TargetKind.LOCAL:
         return LocalExecutor()
     return await SSHExecutor.connect(
@@ -37,6 +44,7 @@ async def connect(
         allow_agent=allow_agent,
         proxy_jump=target.proxy_jump,
         password=password,
+        passphrase=passphrase,
     )
 
 

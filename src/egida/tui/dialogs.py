@@ -17,7 +17,7 @@ from egida.reporting.html import write_html
 from egida.reporting.json import write_json
 from egida.reporting.markdown import write_markdown
 from egida.tui.inputs import TextInput
-from egida.tui.session import ApplyCredentials, RecordedRun
+from egida.tui.session import ApplyCredentials, RecordedRun, check_key_passphrase
 from egida.tui.theme import GOLD, GREEN_T, ORANGE, RED, agree, change_text, counted
 
 REPORT_FORMATS = (("JSON", "json"), ("Markdown", "md"), ("HTML", "html"))
@@ -280,11 +280,21 @@ class SudoersDialog(_Dialog[Path | None]):
 class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
     """Ask for the secrets one plan-and-apply or undo flow needs; they are never stored."""
 
-    def __init__(self, target_label: str, *, sudo: bool, ssh: bool, undo: bool = False) -> None:
+    def __init__(
+        self,
+        target_label: str,
+        *,
+        sudo: bool,
+        ssh: bool,
+        undo: bool = False,
+        key: str | None = None,
+    ) -> None:
+        """``key``: the encrypted key the new-connection test logs in with, if any."""
         super().__init__(f"{'Deshacer' if undo else 'Modo aplicar'} · {target_label}")
         self.sudo = sudo
         self.ssh = ssh
         self.undo = undo
+        self.key = key
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
@@ -303,6 +313,10 @@ class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
             if self.ssh:
                 yield Label("Contraseña SSH (prueba de nueva conexión)", classes="lbl")
                 yield TextInput(password=True, id="ssh-password")
+            if self.key:
+                yield Label("Passphrase de la clave (prueba de nueva conexión)", classes="lbl")
+                yield TextInput(password=True, id="key-passphrase")
+            if self.ssh or self.key:
                 yield Static(
                     "Hay cambios que afectan al acceso SSH: tras cada uno EGIDA abre una "
                     "conexión nueva con tus credenciales antes de confirmarlo, también al "
@@ -333,12 +347,24 @@ class ApplyAuthDialog(_Dialog[ApplyCredentials | None]):
     def _submit(self) -> None:
         sudo = self.query_one("#sudo-password", Input).value if self.sudo else ""
         ssh = self.query_one("#ssh-password", Input).value if self.ssh else ""
+        error = self.query_one("#dialog-error", Static)
         if self.ssh and not ssh:
-            self.query_one("#dialog-error", Static).update(
-                "Escribe la contraseña SSH: sin ella no hay prueba de nueva conexión."
-            )
+            error.update("Escribe la contraseña SSH: sin ella no hay prueba de nueva conexión.")
             return
-        self.dismiss(ApplyCredentials(sudo_password=sudo or None, ssh_password=ssh or None))
+        passphrase = None
+        if self.key:
+            try:
+                passphrase = check_key_passphrase(
+                    self.key, self.query_one("#key-passphrase", Input).value
+                )
+            except ValueError as exc:
+                error.update(str(exc))
+                return
+        self.dismiss(
+            ApplyCredentials(
+                sudo_password=sudo or None, ssh_password=ssh or None, key_passphrase=passphrase
+            )
+        )
 
 
 def plan_text(plan: list[PlannedChange]) -> Text:

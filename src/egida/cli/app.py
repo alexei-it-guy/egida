@@ -16,6 +16,7 @@ from egida.cli.batch import (
     target_label,
 )
 from egida.cli.hostkeys import hostkeys_app
+from egida.cli.keys import key_passphrase
 from egida.core.exceptions import EgidaError, RuleValidationError, RunRecordError
 from egida.core.inventory import parse_inventory
 from egida.core.models import (
@@ -156,6 +157,7 @@ def audit_ssh(
     ssh_password = _read_password_stdin() if password_stdin else None
     audit_target = _ssh_target(target, known_hosts, key, port, timeout)
     audit_target.proxy_jump = proxy_jump
+    passphrase = key_passphrase(key, non_interactive=non_interactive)
     _run_audit(
         audit_target,
         profile,
@@ -167,6 +169,7 @@ def audit_ssh(
         allow_agent=not no_agent,
         prompt=authorize and not non_interactive,
         ssh_password=ssh_password,
+        passphrase=passphrase,
     )
 
 
@@ -213,6 +216,8 @@ def audit_inventory(
         typer.echo("sudo prompts enabled: auditing one host at a time", err=True)
         workers = 1
 
+    passphrase = key_passphrase(key, non_interactive=non_interactive)
+
     async def audit_target(item: InventoryTarget) -> HostOutcome:
         target = AuditTarget(
             kind=TargetKind.SSH,
@@ -225,7 +230,7 @@ def audit_inventory(
             proxy_jump=item.proxy_jump,
         )
         try:
-            executor = await connect(target, allow_agent=not no_agent)
+            executor = await connect(target, allow_agent=not no_agent, passphrase=passphrase)
         except EgidaError as exc:
             return HostOutcome(item, error=str(exc) or "connection failed")
         if executor.host_key_fingerprint:
@@ -315,9 +320,17 @@ def _ssh_target(
     )
 
 
-async def _open(target: AuditTarget, allow_agent: bool, *, password: str | None = None) -> Executor:
+async def _open(
+    target: AuditTarget,
+    allow_agent: bool,
+    *,
+    password: str | None = None,
+    passphrase: str | None = None,
+) -> Executor:
     try:
-        executor = await connect(target, allow_agent=allow_agent, password=password)
+        executor = await connect(
+            target, allow_agent=allow_agent, password=password, passphrase=passphrase
+        )
     except EgidaError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -357,6 +370,7 @@ def _run_audit(
     allow_agent: bool = True,
     prompt: bool = False,
     ssh_password: str | None = None,
+    passphrase: str | None = None,
 ) -> None:
     if output not in OUTPUT_FORMATS:
         raise typer.BadParameter("output must be json, markdown, html, or text")
@@ -364,7 +378,7 @@ def _run_audit(
     selected = _select_rules(root, profile, modules)
 
     async def audit() -> AuditReport:
-        executor = await _open(target, allow_agent, password=ssh_password)
+        executor = await _open(target, allow_agent, password=ssh_password, passphrase=passphrase)
         try:
             return await run_audit(
                 target,
@@ -599,7 +613,8 @@ def apply_ssh(
     selected = _apply_rules(_project_root(), rules, profile)
     audit_target = _ssh_target(target, known_hosts, key, port, timeout)
     audit_target.proxy_jump = proxy_jump
-    login = _login(audit_target, not no_agent, rollback_seconds)
+    passphrase = key_passphrase(key, non_interactive=non_interactive)
+    login = _login(audit_target, not no_agent, rollback_seconds, passphrase)
     recorders: list[RunRecorder] = []
 
     def confirm(plan: "list[PlannedChange]") -> bool:
@@ -616,7 +631,7 @@ def apply_ssh(
         return True
 
     async def session() -> "ApplySession":
-        executor = await _open(audit_target, not no_agent)
+        executor = await _open(audit_target, not no_agent, passphrase=passphrase)
         try:
 
             def record(run: "ApplyRun", files: dict[str, str]) -> None:
@@ -701,15 +716,16 @@ def apply_undo(
         typer.echo("Nothing undone.")
         return
     audit_target = _ssh_target(target, known_hosts, key, port, timeout)
+    passphrase = key_passphrase(key, non_interactive=non_interactive)
 
     async def session() -> "ApplyRun":
-        executor = await _open(audit_target, not no_agent)
+        executor = await _open(audit_target, not no_agent, passphrase=passphrase)
         try:
             return await undo(
                 executor,
                 run,
                 prompt=not non_interactive,
-                login=_login(audit_target, not no_agent, rollback_seconds),
+                login=_login(audit_target, not no_agent, rollback_seconds, passphrase),
             )
         finally:
             await executor.close()
@@ -737,13 +753,15 @@ def apply_undo(
     typer.echo("Every applied change was undone.")
 
 
-def _login(target: AuditTarget, allow_agent: bool, rollback_seconds: int) -> "Login":
+def _login(
+    target: AuditTarget, allow_agent: bool, rollback_seconds: int, passphrase: str | None = None
+) -> "Login":
     """New-connection test for the anti-lockout flow: same target, same credentials."""
     from egida.remediation.session import Login
 
     async def reconnect() -> str | None:
         try:
-            probe = await connect(target, allow_agent=allow_agent)
+            probe = await connect(target, allow_agent=allow_agent, passphrase=passphrase)
         except Exception as exc:  # any failure to log in again means "would lock out"
             return str(exc) or type(exc).__name__
         try:

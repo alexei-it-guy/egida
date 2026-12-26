@@ -17,7 +17,11 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     import asyncssh
 
-from egida.core.exceptions import HostKeyValidationError, TargetConnectionError
+from egida.core.exceptions import (
+    HostKeyValidationError,
+    KeyPassphraseError,
+    TargetConnectionError,
+)
 from egida.core.files import make_private_dir
 from egida.execution.base import ExecutionResult, Executor
 
@@ -287,6 +291,7 @@ async def enroll_unknown_host_keys(
     key_filename: str | None = None,
     allow_agent: bool = True,
     proxy_jump: str | None = None,
+    passphrase: str | None = None,
 ) -> bool:
     """Prompt for unknown target/jump keys before any target credentials are sent."""
 
@@ -324,6 +329,7 @@ async def enroll_unknown_host_keys(
                     port=jump_port,
                     known_hosts=known_hosts,
                     key_filename=key_filename,
+                    passphrase=passphrase,
                     password=None,
                     timeout=timeout,
                     allow_agent=allow_agent,
@@ -343,6 +349,56 @@ async def enroll_unknown_host_keys(
             await jump_connection.wait_closed()
 
 
+_PASSPHRASE_NEEDED = "Passphrase must be specified"
+
+
+def key_is_encrypted(path: str) -> bool:
+    """Whether the private key at ``path`` needs a passphrase. Reads only the local file.
+
+    Raises TargetConnectionError when it cannot be read or is not a private key.
+    """
+    try:
+        asyncssh.load_keypairs([path])
+    except OSError as exc:
+        raise TargetConnectionError(_unreadable(path, exc)) from None
+    except asyncssh.KeyImportError as exc:
+        if _PASSPHRASE_NEEDED in str(exc):
+            return True
+        raise TargetConnectionError(_not_a_key(path, exc)) from None
+    except asyncssh.KeyEncryptionError:
+        return True
+    return False
+
+
+def load_client_key(path: str, passphrase: str | None = None) -> list[Any]:
+    """The key pair in ``path`` (with its ``-cert.pub``, if any), decrypted locally.
+
+    The decrypted key, never the passphrase, is what goes to AsyncSSH. A missing or wrong
+    passphrase raises KeyPassphraseError before anything is sent to a server.
+    """
+    try:
+        return list(asyncssh.load_keypairs([path], passphrase))
+    except OSError as exc:
+        raise TargetConnectionError(_unreadable(path, exc)) from None
+    except (asyncssh.KeyImportError, asyncssh.KeyEncryptionError) as exc:
+        if "requires bcrypt" in str(exc):
+            raise TargetConnectionError(
+                f"the key {path} is an encrypted OpenSSH key, which needs the bcrypt "
+                "package: reinstall EGIDA with its dependencies"
+            ) from None
+        if not key_is_encrypted(path):
+            raise TargetConnectionError(_not_a_key(path, exc)) from None
+        raise KeyPassphraseError(path, needed=passphrase is None) from None
+
+
+def _unreadable(path: str, exc: OSError) -> str:
+    return f"could not read the key {path}: {exc.strerror or type(exc).__name__}"
+
+
+def _not_a_key(path: str, exc: Exception) -> str:
+    return f"{path} is not a private key EGIDA can read ({exc})"
+
+
 def _connection_options(
     *,
     user: str,
@@ -352,6 +408,7 @@ def _connection_options(
     password: str | None,
     timeout: float,
     allow_agent: bool,
+    passphrase: str | None = None,
 ) -> dict[str, Any]:
     options: dict[str, Any] = {
         "username": user,
@@ -365,7 +422,7 @@ def _connection_options(
         "config": [],
     }
     if key_filename:
-        options["client_keys"] = [key_filename]
+        options["client_keys"] = load_client_key(key_filename, passphrase)
     if password is not None:
         options["password"] = password
     if not allow_agent:
@@ -459,6 +516,7 @@ class SSHExecutor(Executor):
         proxy_jump: str | None = None,
         password: str | None = None,
         connector: Connector | None = None,
+        passphrase: str | None = None,
     ) -> "SSHExecutor":
         if not known_hosts:
             raise HostKeyValidationError("an existing known_hosts file is required")
@@ -482,6 +540,7 @@ class SSHExecutor(Executor):
                         port=jump_port,
                         known_hosts=known_hosts,
                         key_filename=key_filename,
+                        passphrase=passphrase,
                         password=None,
                         timeout=timeout,
                         allow_agent=allow_agent,
@@ -496,6 +555,7 @@ class SSHExecutor(Executor):
             port=port,
             known_hosts=known_hosts,
             key_filename=key_filename,
+            passphrase=passphrase,
             password=password,
             timeout=timeout,
             allow_agent=allow_agent,
