@@ -136,6 +136,14 @@ backups. Python cannot guarantee
 that the string is wiped from memory. For production, prefer `restricted-administrator`
 with the allowlist printed by `egida privileges sudoers`.
 
+A host with doas and no sudo (Alpine) elevates with `doas -n` only. OpenDoas reads a
+password from a terminal, never from stdin, and EGIDA opens no terminal on the audited
+host, so a doas password is never asked for or sent: a doas.conf that needs one leaves
+privileged rules NOT_CHECKED and says which rule to add (`permit nopass USER as root`).
+Apply mode also requires that doas is not limited to some commands (`cmd`): it checks
+`doas -n -- /bin/sh -c true` before planning. `restricted-administrator` needs a sudoers
+allowlist, so it is unavailable with doas.
+
 ## Secrets
 
 Evidence is sanitized: private keys, `password=`/`token=` assignments and crypt(3) hashes

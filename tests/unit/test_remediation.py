@@ -242,7 +242,7 @@ async def test_missing_kernel_parameter_is_blocked() -> None:
 
 
 async def test_apply_needs_root_or_sudo() -> None:
-    with pytest.raises(ApplyError, match="root or sudo"):
+    with pytest.raises(ApplyError, match="root, sudo or doas"):
         await remediate(FakeLinux(uid=1000), SELECTED, host="web01")
 
 

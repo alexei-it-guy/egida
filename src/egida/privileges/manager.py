@@ -1,11 +1,12 @@
 import getpass
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 
 from egida.core.models import PrivilegeLevel, PrivilegeMode
 from egida.execution.base import EnvironmentExecutor, Executor
 from egida.execution.local import LocalExecutor
+from egida.privileges import doas
 from egida.privileges.sudo import NONINTERACTIVE_PREFIX, SudoExecutor, is_refusal, requires_tty
 
 SUDO_CHECK_TIMEOUT = 15.0
@@ -26,6 +27,7 @@ class AuthorizationMethod(StrEnum):
     NONINTERACTIVE = "sudo-noninteractive"
     PASSWORD = "sudo-password"
     ALLOWLIST = "sudoers-allowlist"
+    DOAS = "doas-noninteractive"
 
 
 class PrivilegeManager:
@@ -39,6 +41,9 @@ class PrivilegeManager:
     Otherwise (typical over SSH, where each channel is a new session) it is kept only in
     process memory until :meth:`close` and sent on stdin for each privileged command.
     It never appears in a command line, result, log, or report.
+
+    A host with doas and no sudo (``tools`` from discovery) elevates with ``doas -n``
+    only: OpenDoas reads passwords from a terminal, so EGIDA never asks for or sends one.
     """
 
     def __init__(
@@ -49,8 +54,14 @@ class PrivilegeManager:
         *,
         target_label: str = "target",
         password_reader: Callable[[str], str] | None = None,
+        tools: Iterable[str] = (),
+        target_user: str | None = None,
     ) -> None:
         self.mode = mode
+        available = set(tools)
+        #: sudo when the host has it (or when discovery found neither); doas otherwise.
+        self.elevator = "doas" if "doas" in available and "sudo" not in available else "sudo"
+        self.target_user = target_user
         self.executor = executor or EnvironmentExecutor(LocalExecutor())
         self.target_uid = target_uid
         self.target_label = target_label
@@ -109,6 +120,8 @@ class PrivilegeManager:
             return self._set(AuthorizationStatus.DENIED, detail="standard-user mode never elevates")
         if self.is_root:
             return self._set(AuthorizationStatus.AUTHORIZED, AuthorizationMethod.ROOT)
+        if self.elevator == "doas":
+            return await self._authorize_doas()
         if self.mode == PrivilegeMode.RESTRICTED_ADMINISTRATOR:
             if await self.allowlist_available():
                 return self._set(
@@ -131,6 +144,41 @@ class PrivilegeManager:
                 detail="sudo requires a password and prompting is disabled",
             )
         return await self._authorize_with_password()
+
+    async def _authorize_doas(self) -> AuthorizationStatus:
+        """Authorize ``doas -n``; a password is never asked for or sent."""
+        hint = doas.NOPASS_HINT.format(user=self.target_user or "USER")
+        if self.mode == PrivilegeMode.RESTRICTED_ADMINISTRATOR:
+            return self._set(
+                AuthorizationStatus.UNAVAILABLE,
+                detail=(
+                    "restricted-administrator mode needs a sudoers allowlist and this host "
+                    f"has doas only; use sudo-on-demand and {hint}"
+                ),
+            )
+        result = await self.executor.run("doas -n true", timeout=SUDO_CHECK_TIMEOUT)
+        if result.return_code == 0:
+            return self._set(
+                AuthorizationStatus.AUTHORIZED,
+                AuthorizationMethod.DOAS,
+                "doas runs without a password (permit nopass); no password is used",
+            )
+        if result.timed_out or result.transport_error:
+            return self._set(AuthorizationStatus.DENIED, detail="doas check did not complete")
+        if doas.password_required(result.stderr):
+            return self._set(
+                AuthorizationStatus.UNAVAILABLE,
+                detail=(
+                    f"doas asks for its password on a terminal, which EGIDA never uses; {hint}"
+                ),
+            )
+        return self._set(
+            AuthorizationStatus.DENIED, detail=f"doas does not allow this user; {hint}"
+        )
+
+    async def doas_allows_any_command(self) -> bool:
+        """True when doas.conf is not limited to some commands (apply mode needs that)."""
+        return await self._check("doas -n -- /bin/sh -c true")
 
     async def _authorize_with_password(self) -> AuthorizationStatus:
         reader = self._password_reader or getpass.getpass
@@ -192,6 +240,8 @@ class PrivilegeManager:
             raise PermissionError("privileged audit was not authorized")
         if self.is_root:
             return inner
+        if self.method == AuthorizationMethod.DOAS:
+            return doas.DoasExecutor(inner)
         return SudoExecutor(inner, self._credential)
 
     def wrap(self, command: str) -> str:
@@ -199,6 +249,8 @@ class PrivilegeManager:
             raise PermissionError("privileged audit was not authorized")
         if self.is_root:
             return command
+        if self.method == AuthorizationMethod.DOAS:
+            return doas.NONINTERACTIVE_PREFIX + command
         return NONINTERACTIVE_PREFIX + command
 
     def close(self) -> None:

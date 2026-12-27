@@ -96,6 +96,7 @@ class FakeLinux(Executor):
         sudo: str | None = None,
         sudo_password: str | None = None,
         sudo_ticket: bool = False,
+        doas: str | None = None,
         failing: tuple[str, ...] = (),
         frozen_sysctl: tuple[str, ...] = (),
         init: str = "systemd",
@@ -115,6 +116,10 @@ class FakeLinux(Executor):
         #: so it reaches the command's stdin.
         self.sudo_ticket = sudo_ticket
         self.ticket = False
+        #: None (no doas), "nopass", "password" (doas.conf without nopass) or "limited"
+        #: (``permit nopass ... cmd true`` only). With doas and no sudo, discovery finds
+        #: doas only, like Alpine.
+        self.doas = doas
         self.failing = failing
         self.frozen_sysctl = frozen_sysctl
         self.commands: list[str] = []
@@ -188,7 +193,17 @@ class FakeLinux(Executor):
 
     def _dispatch(self, command: str, stdin: str | None) -> ExecutionResult:
         bare = command.removeprefix(ENVIRONMENT_PREFIX + " ")
-        if bare == "sudo -n -v":
+        if bare.startswith("doas -n "):
+            argv = shlex.split(bare)[2:]
+            argv = argv[1:] if argv[:1] == ["--"] else argv
+            if self.doas == "password":
+                return _error("doas: Authentication required")
+            if self.doas is None or (self.doas == "limited" and argv != ["true"]):
+                return _error("doas: Operation not permitted")
+            if argv in (["true"], ["/bin/sh", "-c", "true"]):
+                return _ok()
+            bare = shlex.join(argv)
+        elif bare == "sudo -n -v":
             return _ok() if self.sudo == "nopasswd" else _error("sudo: a password is required")
         if bare == "sudo -n -l":
             return _error("sudo: a password is required")
@@ -222,7 +237,11 @@ class FakeLinux(Executor):
             case ["uname", flag]:
                 return _ok({"-r": "6.1.0-18-amd64\n", "-m": "x86_64\n", "-n": "web01\n"}[flag])
             case ["ls", "-1", "--", *_]:
-                return ExecutionResult(command="", stdout=TOOLS, return_code=2)
+                tools = TOOLS
+                if self.doas is not None:
+                    found = "doas\n" if self.sudo is None else "doas\nsudo\n"
+                    tools = tools.replace("sudo\n", found)
+                return ExecutionResult(command="", stdout=tools, return_code=2)
             case ["test", "-d", "/run/systemd/system"]:
                 return _ok() if self.init == "systemd" else _error("", 1)
             case ["test", "-d", "/run/openrc"]:
