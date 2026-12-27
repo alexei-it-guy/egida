@@ -242,6 +242,26 @@ def test_parse_proxy_jump_rejects_invalid_target() -> None:
         parse_proxy_jump("example.org")
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("bastion@example.org", ("bastion", "example.org", 22)),
+        # A bare IPv6 address has no port: "::1" must not become host ":" and port 1.
+        ("bastion@2001:db8::1", ("bastion", "2001:db8::1", 22)),
+        ("bastion@[2001:db8::1]:2222", ("bastion", "2001:db8::1", 2222)),
+        ("admin@corp@bastion:2222", ("admin@corp", "bastion", 2222)),
+    ],
+)
+def test_parse_proxy_jump_hosts(value: str, expected: tuple[str, str, int]) -> None:
+    assert parse_proxy_jump(value) == expected
+
+
+@pytest.mark.parametrize("value", ["b@host:0", "b@host:x", "b@[::1", "b@host/x:22", "b@:22"])
+def test_parse_proxy_jump_rejects_malformed_hosts(value: str) -> None:
+    with pytest.raises(ValueError, match="proxy_jump"):
+        parse_proxy_jump(value)
+
+
 def test_egida_host_key_store_uses_platform_data_directories() -> None:
     home = Path.home()
     local_app_data = home / "local-app-data"
