@@ -27,7 +27,10 @@ project describes the target system; this file describes what the code does toda
 subprocesses without a shell. `SSHExecutor.connect()` opens an AsyncSSH connection with
 EGIDA's persistent app-data `known_hosts` file by default (or a user-selected file),
 validated line by line, no agent forwarding, keepalives, an optional `USER@HOST[:PORT]`
-ProxyJump tunnel and no implicit `~/.ssh/config`. A `--key` file is loaded locally with
+ProxyJump tunnel and no implicit `~/.ssh/config`. `ClientKeys.gather` picks the keys (the
+`--key` file, then the agent's, then the default `~/.ssh/id_*` only with the agent and no
+`--key`) and a `_KeyClient` hands them over; AsyncSSH gets `client_keys=None`, so it never
+opens an agent or reads `~/.ssh` itself. A `--key` file is loaded locally with
 `load_client_key` (`execution/ssh.py`) and passed as a decrypted key pair; an encrypted key
 raises `KeyPassphraseError` until the right passphrase is given. The CLI asks for it in
 `cli/keys.py` (up to three tries, never with `--non-interactive`); the TUI checks it with

@@ -15,6 +15,8 @@ dependencies = [
     "textual>=0.80",
     # bcrypt decrypts OpenSSH-format private keys, the default of ssh-keygen.
     "asyncssh[bcrypt]>=2.17",
+    # AsyncSSH talks to Pageant through pywin32; the OpenSSH agent pipe needs nothing.
+    "pywin32>=306; sys_platform == 'win32'",
     "pydantic>=2.7",
     "PyYAML>=6.0",
     "Jinja2>=3.1",

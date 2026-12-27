@@ -2,6 +2,7 @@
 #
 # The catalogue, profiles and report template go under egida/_data, the layout the
 # installed wheel uses, so find_project_root finds them inside the bundle.
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
@@ -23,6 +24,10 @@ for package in ("egida", "textual", "rich", "asyncssh", "bcrypt", "pygments"):
     datas += package_datas
     binaries += package_binaries
     hiddenimports += package_imports
+if sys.platform == "win32":
+    # AsyncSSH imports these inside a try, only to reach Pageant: name them so the
+    # bundle carries them even if the analysis skips the guarded import.
+    hiddenimports += ["mmapfile", "win32api", "win32con", "win32ui"]
 
 analysis = Analysis(  # noqa: F821
     [str(root / "packaging" / "egida_entry.py")],
