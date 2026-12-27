@@ -73,6 +73,8 @@ async def run_audit(
         target_uid=facts.uid,
         target_label=_label(target),
         password_reader=password_reader,
+        tools=facts.available_tools,
+        target_user=facts.user,
     )
     try:
         scheduled = await AuditScheduler().run(

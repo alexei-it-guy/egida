@@ -76,7 +76,7 @@ class AuditScheduler:
                 status=ResultStatus.NOT_CHECKED,
                 error="privileged authorization was not granted",
                 limitation=manager.detail
-                or "requires sudo or restricted administrator authorization",
+                or "requires sudo, doas or restricted administrator authorization",
                 privilege_level=rule.required_privilege,
                 source="ssh" if executor.remote else "local",
                 execution_method="not-executed",

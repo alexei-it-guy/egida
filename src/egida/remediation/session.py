@@ -56,14 +56,22 @@ async def authorized_context(
         target_uid=facts.uid,
         target_label=host,
         password_reader=password_reader,
+        tools=facts.available_tools,
+        target_user=facts.user,
     )
     await manager.authorize(prompt=prompt)
     if not manager.authorized:
         manager.close()
-        raise ApplyError(f"apply mode needs root or sudo: {manager.detail or manager.status}")
+        raise ApplyError(f"apply mode needs root, sudo or doas: {manager.detail or manager.status}")
     if manager.method == AuthorizationMethod.ALLOWLIST:
         manager.close()
         raise ApplyError("the sudoers audit allowlist cannot write; apply mode needs full sudo")
+    if manager.method == AuthorizationMethod.DOAS and not await manager.doas_allows_any_command():
+        manager.close()
+        raise ApplyError(
+            "doas allows only some commands here; apply mode needs a rule without 'cmd': "
+            f"'permit nopass {facts.user or 'USER'} as root'"
+        )
     privileged = manager.privileged_executor(environment)
     level = PrivilegeLevel.ROOT if manager.is_root else PrivilegeLevel.SUDO
     context = FixContext(

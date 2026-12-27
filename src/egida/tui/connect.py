@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
 ELEVATION_OPTIONS = (
     ("Sin elevación", PrivilegeMode.STANDARD_USER.value),
-    ("sudo NOPASSWD", PrivilegeMode.SUDO_ON_DEMAND.value),
+    ("sudo / doas NOPASSWD", PrivilegeMode.SUDO_ON_DEMAND.value),
     ("Allowlist sudoers", PrivilegeMode.RESTRICTED_ADMINISTRATOR.value),
 )
 AUTH_BUTTONS: dict[str, AuthMethod] = {

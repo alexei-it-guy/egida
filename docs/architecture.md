@@ -41,7 +41,9 @@ OpenSSH's default `MaxSessions` of 10. Results keep the rule order.
 Every command runs as `env LC_ALL=C LANG=C PATH=<fixed> <command>`. Privileged commands
 become `env ... sudo -n -- <command>`, so a sudoers allowlist can match the real command.
 With a password, a command that `sudo -n` refuses for lack of one is run again as
-`sudo -S -k -p '' -- <command>` with the password on stdin (`SudoExecutor`).
+`sudo -S -k -p '' -- <command>` with the password on stdin (`SudoExecutor`). On a host
+whose discovery finds doas and no sudo, privileged commands become `env ... doas -n --
+<command>` (`DoasExecutor`, `privileges/doas.py`), with no password path at all.
 
 `ExecutionResult` separates a missing program (exit 127), a transport failure, a timeout,
 a non-executable program (126) and a sudo refusal. None of them is ever FAIL.
@@ -128,16 +130,18 @@ never raises; failures go to `discovery_errors`.
 
 `PrivilegeManager` (async) authorizes privileged rules only in `sudo-on-demand` or
 `restricted-administrator` mode with `--authorize`, also for root accounts. Methods: root,
-non-interactive sudo, sudo with a password kept in memory and sent on stdin, or a NOPASSWD
-sudoers allowlist printed by `egida privileges sudoers`.
+non-interactive sudo, sudo with a password kept in memory and sent on stdin, a NOPASSWD
+sudoers allowlist printed by `egida privileges sudoers`, or `doas -n` (`permit nopass`)
+when the host has doas and no sudo.
 
 ## Apply mode
 
 `egida apply ssh USER@HOST --rules ID,... | --profile NAME` runs one session
 (`remediation/session.py`):
 
-1. Discover the host and authorize once: root or full sudo (NOPASSWD or a password sent on
-   stdin). The audit allowlist cannot write and is refused.
+1. Discover the host and authorize once: root, full sudo (NOPASSWD or a password sent on
+   stdin) or `doas -n` without a `cmd` limit. The audit allowlist cannot write and is
+   refused.
 2. Re-run the selected rules and plan one change per FAIL (`plan_fixes`). A change is
    `ready`, `noop`, `blocked` or `unsupported`. `affects_ssh` blocks it before the handler
    runs unless the handler guards SSH (only `sshd_option` does). The plan is a preview: managed

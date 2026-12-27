@@ -20,7 +20,8 @@ The full plan lives in the design document of the Linux Hardening project.
   enrollment are implemented in the TUI and in `egida hostkeys add` (typed `yes` at a
   terminal, or a matching `--fingerprint`); CLI errors tell an unknown key from a changed
   one.
-- `su` and `doas` elevation.
+- `doas` elevation without a password (`permit nopass`), chosen when the host has no sudo.
+  Remaining: `su`, and a doas password (OpenDoas reads it only from a terminal).
 - Role detection, unauthenticated port scan, scoring, richer inventories.
 
 ## Phase 2 — audit catalogue
