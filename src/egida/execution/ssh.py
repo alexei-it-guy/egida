@@ -337,22 +337,24 @@ async def enroll_unknown_host_keys(
         jump_probe = await probe_host_key(jump_host, jump_port, timeout, known_hosts=known_hosts)
         if not await enroll(jump_probe):
             return False
+        keys = await ClientKeys.gather(key_filename, passphrase, allow_agent)
         try:
+            keys.require(f"the jump host {proxy_jump}")
             jump_connection = await asyncssh.connect(
                 jump_host,
                 **_connection_options(
                     user=jump_user,
                     port=jump_port,
                     known_hosts=known_hosts,
-                    key_filename=key_filename,
-                    passphrase=passphrase,
+                    keys=keys,
                     password=None,
                     timeout=timeout,
-                    allow_agent=allow_agent,
                 ),
             )
         except (asyncssh.Error, OSError, TimeoutError) as exc:
             raise _translate(exc, jump_user, jump_host, jump_port, " (jump host)") from exc
+        finally:
+            keys.close()
 
     try:
         target_probe = await probe_host_key(
@@ -415,16 +417,109 @@ def _not_a_key(path: str, exc: Exception) -> str:
     return f"{path} is not a private key EGIDA can read ({exc})"
 
 
+#: The unencrypted keys OpenSSH would try, offered only with the agent and without --key.
+DEFAULT_KEY_NAMES = ("id_ed25519", "id_ecdsa", "id_rsa")
+
+
+def default_client_keys(ssh_dir: Path | None = None) -> list[Any]:
+    """``~/.ssh/id_ed25519``, ``id_ecdsa`` and ``id_rsa`` that exist and are not encrypted."""
+    directory = ssh_dir or Path.home() / ".ssh"
+    keys: list[Any] = []
+    for name in DEFAULT_KEY_NAMES:
+        path = directory / name
+        if not path.is_file():
+            continue
+        try:
+            keys.extend(asyncssh.load_keypairs([path], ignore_encrypted=True))
+        except (OSError, ValueError):
+            continue  # unreadable or not a key: OpenSSH skips it as well
+    return keys
+
+
+async def _agent_keys() -> tuple[Any | None, list[Any]]:
+    """The running agent and its keys, or ``(None, [])`` when none answers.
+
+    AsyncSSH finds it as OpenSSH does: ``SSH_AUTH_SOCK``; on Windows without it, Pageant
+    or the OpenSSH Authentication Agent's pipe.
+    """
+    try:
+        agent = await asyncssh.connect_agent()
+    except (OSError, ValueError):
+        return None, []
+    try:
+        return agent, list(await agent.get_keys())
+    except ValueError:
+        agent.close()
+        return None, []
+
+
+@dataclass
+class ClientKeys:
+    """The keys EGIDA offers, in order: the --key file, the agent's, the default files.
+
+    AsyncSSH never chooses keys itself (it would read the agent and ``~/.ssh`` in every
+    mode, and on Windows an empty agent path means "the default agent", so ``--no-agent``
+    could not turn it off). Close it once the logins are done: agent keys sign through it.
+    """
+
+    keys: list[Any]
+    agent: Any | None = None
+    allow_agent: bool = False
+
+    @classmethod
+    async def gather(
+        cls, key_filename: str | None, passphrase: str | None, allow_agent: bool
+    ) -> "ClientKeys":
+        keys = load_client_key(key_filename, passphrase) if key_filename else []
+        agent = None
+        if allow_agent:
+            agent, agent_keys = await _agent_keys()
+            keys += agent_keys
+            if not key_filename:
+                keys += default_client_keys()
+        return cls(keys, agent, allow_agent)
+
+    def require(self, what: str) -> None:
+        """Fail before connecting when there is nothing to log in to ``what`` with."""
+        if self.keys:
+            return
+        if self.allow_agent:
+            raise TargetConnectionError(
+                f"no SSH key to log in to {what}: no SSH agent answered, or it holds no "
+                "keys, and there is no unencrypted ~/.ssh/id_ed25519, id_ecdsa or id_rsa. "
+                "Start an agent (Windows: the OpenSSH Authentication Agent service or "
+                "Pageant; elsewhere ssh-agent and SSH_AUTH_SOCK) and add a key with "
+                "ssh-add, or choose a key file"
+            )
+        raise TargetConnectionError(
+            f"no SSH key to log in to {what}: choose a key file, or allow the SSH agent"
+        )
+
+    def close(self) -> None:
+        if self.agent is not None:
+            self.agent.close()
+            self.agent = None
+
+
+class _KeyClient(asyncssh.SSHClient):
+    """Hands AsyncSSH the keys EGIDA chose, once; then public-key auth is over."""
+
+    def __init__(self, keys: list[Any]) -> None:
+        self._keys = list(keys)
+
+    def public_key_auth_requested(self) -> list[Any] | None:
+        keys, self._keys = self._keys, []
+        return keys or None
+
+
 def _connection_options(
     *,
     user: str,
     port: int,
     known_hosts: str,
-    key_filename: str | None,
+    keys: ClientKeys,
     password: str | None,
     timeout: float,
-    allow_agent: bool,
-    passphrase: str | None = None,
 ) -> dict[str, Any]:
     options: dict[str, Any] = {
         "username": user,
@@ -436,13 +531,13 @@ def _connection_options(
         "agent_forwarding": False,
         # ~/.ssh/config import is an explicit, later feature; keep connections predictable.
         "config": [],
+        # None, not []: AsyncSSH then reads neither ~/.ssh nor any agent (an empty list
+        # still loads the default keys and the agent). The keys come from _KeyClient.
+        "client_keys": None,
+        "client_factory": lambda: _KeyClient(keys.keys),
     }
-    if key_filename:
-        options["client_keys"] = load_client_key(key_filename, passphrase)
     if password is not None:
         options["password"] = password
-    if not allow_agent:
-        options["agent_path"] = None
     return options
 
 
@@ -542,49 +637,61 @@ class SSHExecutor(Executor):
             raise HostKeyValidationError("an existing known_hosts file is required")
         validate_known_hosts(known_hosts)
         connect_with = connector or asyncssh.connect
-        jump = None
+        jump_target = None
         if proxy_jump:
             try:
-                jump_user, jump_host, jump_port = parse_proxy_jump(proxy_jump)
+                jump_target = parse_proxy_jump(proxy_jump)
             except ValueError as exc:
                 raise HostKeyValidationError(str(exc)) from exc
-            try:
-                jump = await connect_with(
-                    jump_host,
-                    **_connection_options(
-                        user=jump_user,
-                        port=jump_port,
-                        known_hosts=known_hosts,
-                        key_filename=key_filename,
-                        passphrase=passphrase,
-                        password=None,
-                        timeout=timeout,
-                        allow_agent=allow_agent,
-                    ),
-                )
-            except (asyncssh.Error, OSError, TimeoutError) as exc:
-                raise _translate(
-                    exc, jump_user, jump_host, jump_port, " (jump host)", known_hosts=known_hosts
-                ) from exc
-        options = _connection_options(
-            user=user,
-            port=port,
-            known_hosts=known_hosts,
-            key_filename=key_filename,
-            passphrase=passphrase,
-            password=password,
-            timeout=timeout,
-            allow_agent=allow_agent,
-        )
-        if jump is not None:
-            options["tunnel"] = jump
+        keys = await ClientKeys.gather(key_filename, passphrase, allow_agent)
         try:
-            connection = await connect_with(host, **options)
-        except (asyncssh.Error, OSError, TimeoutError) as exc:
+            if jump_target is not None:
+                keys.require(f"the jump host {proxy_jump}")
+            if password is None:
+                keys.require(f"{user}@{host}")
+            jump = None
+            if jump_target is not None:
+                jump_user, jump_host, jump_port = jump_target
+                try:
+                    jump = await connect_with(
+                        jump_host,
+                        **_connection_options(
+                            user=jump_user,
+                            port=jump_port,
+                            known_hosts=known_hosts,
+                            keys=keys,
+                            password=None,
+                            timeout=timeout,
+                        ),
+                    )
+                except (asyncssh.Error, OSError, TimeoutError) as exc:
+                    raise _translate(
+                        exc,
+                        jump_user,
+                        jump_host,
+                        jump_port,
+                        " (jump host)",
+                        known_hosts=known_hosts,
+                    ) from exc
+            options = _connection_options(
+                user=user,
+                port=port,
+                known_hosts=known_hosts,
+                keys=keys,
+                password=password,
+                timeout=timeout,
+            )
             if jump is not None:
-                jump.close()
-            via = f" via {proxy_jump}" if proxy_jump else ""
-            raise _translate(exc, user, host, port, via, known_hosts=known_hosts) from exc
+                options["tunnel"] = jump
+            try:
+                connection = await connect_with(host, **options)
+            except (asyncssh.Error, OSError, TimeoutError) as exc:
+                if jump is not None:
+                    jump.close()
+                via = f" via {proxy_jump}" if proxy_jump else ""
+                raise _translate(exc, user, host, port, via, known_hosts=known_hosts) from exc
+        finally:
+            keys.close()
         return cls(host, connection, jump)
 
     async def run(

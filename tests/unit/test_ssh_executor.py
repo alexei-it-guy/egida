@@ -80,6 +80,18 @@ class FakeConnector:
         return result
 
 
+@pytest.fixture(autouse=True)
+def agent_key(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A fake agent with one key, so a test without --key or password can still log in."""
+    (pair,) = asyncssh.load_keypairs([asyncssh.generate_private_key("ssh-ed25519")])
+
+    async def agent() -> tuple[Any | None, list[Any]]:
+        return None, [pair]
+
+    monkeypatch.setattr(ssh_module, "_agent_keys", agent)
+    return pair
+
+
 @pytest.fixture
 def known_hosts(tmp_path: Path) -> str:
     path = tmp_path / "known_hosts"
@@ -143,8 +155,9 @@ async def test_connection_options_are_strict(known_hosts: str, keys: dict[str, s
     _host, options = connector.calls[0]
     assert options["known_hosts"] == known_hosts
     assert options["agent_forwarding"] is False
-    assert options["agent_path"] is None
-    (pair,) = options["client_keys"]
+    # None makes AsyncSSH skip the agent and ~/.ssh; EGIDA's client offers the keys.
+    assert options["client_keys"] is None
+    (pair,) = _offered(options)
     assert isinstance(pair, asyncssh.SSHKeyPair)
     assert options["keepalive_interval"] == 30
     assert options["config"] == []
@@ -344,8 +357,13 @@ async def ssh_server(tmp_path: Path) -> Any:
     await server.wait_closed()
 
 
+def _offered(options: dict[str, Any]) -> list[Any]:
+    """The keys EGIDA's client hands AsyncSSH for public-key auth."""
+    return options["client_factory"]().public_key_auth_requested() or []
+
+
 async def _real_connect(**options: Any) -> Any:
-    return await asyncssh.connect(client_keys=None, agent_path=None, **options)
+    return await asyncssh.connect(**options)
 
 
 async def test_real_server_rejects_missing_password(ssh_server: Any) -> None:
@@ -713,7 +731,7 @@ async def test_the_passphrase_never_reaches_asyncssh(
         proxy_jump="bastion@gw",
     )
     for _host, options in connector.calls:
-        (pair,) = options["client_keys"]
+        pair, _agent_key = _offered(options)  # the --key file first, then the agent's
         assert isinstance(pair, asyncssh.SSHKeyPair)
         assert "kp-s3cret" not in repr(options) and "passphrase" not in options
 

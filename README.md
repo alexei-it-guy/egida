@@ -39,6 +39,7 @@ egida rules show kernel.aslr-enabled
 egida audit local --profile essential --output text
 egida audit ssh user@example.org --output html --report audit.html
 egida audit ssh user@example.org --known-hosts ./known_hosts --no-agent --output text
+egida audit ssh user@example.org --output text   # keys from ssh-agent or Pageant, then ~/.ssh/id_*
 egida hostkeys add user@example.org          # show the fingerprint, trust it on "yes"
 egida audit ssh admin@[2001:db8::5]:2222 --output text   # USER@HOST:PORT, or --port
 egida audit local --privilege-mode sudo-on-demand --authorize

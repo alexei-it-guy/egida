@@ -61,8 +61,17 @@ the platform's application-data directory (Windows: `%LOCALAPPDATA%\EGIDA`; macO
 `~/.local/share/egida`). `--known-hosts` can select another file to isolate trust scopes.
 The file is validated line by line (AsyncSSH silently skips bad lines), unknown hosts and
 changed keys are rejected, and the verified SHA256 fingerprint is recorded in the report.
-Agent forwarding is never requested, `--no-agent` disables agent keys, and `~/.ssh/config`
-is not read implicitly. A ProxyJump host is verified against the same store.
+Agent forwarding is never requested, and `~/.ssh/config` is not read implicitly. A
+ProxyJump host is verified against the same store.
+
+EGIDA chooses the keys it offers; AsyncSSH is told to read neither an agent nor `~/.ssh`.
+In order: the `--key` file; with the agent allowed, the agent's keys (`SSH_AUTH_SOCK`, or
+on Windows Pageant or the OpenSSH Authentication Agent); and, only with the agent allowed
+and no `--key`, the unencrypted `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, as OpenSSH
+would. `--no-agent`, the TUI key mode and the TUI password mode never contact an agent
+(before 0.2.7, on Windows, `--no-agent` and the password mode still reached it) and offer
+no default file. With nothing to offer and no password, EGIDA stops before connecting.
+The agent connection is closed as soon as the logins are done.
 
 An encrypted private key (`--key`, or the TUI key field) is decrypted on the workstation
 before any connection: EGIDA asks for its passphrase with a hidden prompt (`getpass` in the
