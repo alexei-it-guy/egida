@@ -27,7 +27,7 @@ for package in ("egida", "textual", "rich", "asyncssh", "bcrypt", "pygments"):
 if sys.platform == "win32":
     # AsyncSSH imports these inside a try, only to reach Pageant: name them so the
     # bundle carries them even if the analysis skips the guarded import.
-    hiddenimports += ["mmapfile", "win32api", "win32con", "win32ui"]
+    hiddenimports += ["mmapfile", "win32api", "win32con", "win32timezone", "win32ui"]
 
 analysis = Analysis(  # noqa: F821
     [str(root / "packaging" / "egida_entry.py")],
