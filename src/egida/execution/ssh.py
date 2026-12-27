@@ -72,24 +72,40 @@ class _HostKeyProbeClient(asyncssh.SSHClient):
         return False
 
 
+def split_host_port(value: str) -> tuple[str, int | None]:
+    """Split ``HOST``, ``HOST:PORT``, ``[IPV6]`` or ``[IPV6]:PORT``; a bare IPv6 has no port.
+
+    Raises ValueError for an empty or malformed host, or a port outside 1-65535.
+    """
+    port_text: str | None
+    if value.startswith("["):
+        host, bracket, rest = value[1:].partition("]")
+        if not bracket or not host or (rest and not rest.startswith(":")):
+            raise ValueError(f"{value!r} is not a valid [IPV6]:PORT address")
+        port_text = rest[1:] if rest else None
+    elif value.count(":") == 1:
+        host, _, port_text = value.partition(":")
+    else:
+        host, port_text = value, None
+    if not host or any(char.isspace() or char in "[]/@" for char in host):
+        raise ValueError(f"{value!r} is not a valid host")
+    if port_text is None:
+        return host, None
+    if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
+        raise ValueError(f"the port in {value!r} must be a number between 1 and 65535")
+    return host, int(port_text)
+
+
 def parse_proxy_jump(value: str) -> tuple[str, str, int]:
     """Parse one USER@HOST[:PORT] jump target without invoking a shell."""
-    if "@" not in value:
-        raise ValueError("proxy_jump must use USER@HOST[:PORT] syntax")
-    user, host_port = value.split("@", 1)
+    user, _, host_port = value.rpartition("@")
     if not user or not host_port:
         raise ValueError("proxy_jump must use USER@HOST[:PORT] syntax")
-    host, separator, port_text = host_port.rpartition(":")
-    if separator:
-        if not host or not port_text.isdigit():
-            raise ValueError("proxy_jump port must be numeric")
-        port = int(port_text)
-        if not 1 <= port <= 65535:
-            raise ValueError("proxy_jump port must be between 1 and 65535")
-    else:
-        host = host_port
-        port = 22
-    return user, host, port
+    try:
+        host, port = split_host_port(host_port)
+    except ValueError as exc:
+        raise ValueError(f"proxy_jump: {exc}") from None
+    return user, host, 22 if port is None else port
 
 
 def fingerprint(key: Any) -> str:

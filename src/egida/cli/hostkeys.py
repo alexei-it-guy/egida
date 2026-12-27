@@ -18,6 +18,7 @@ from egida.execution.ssh import (
     DEFAULT_KNOWN_HOSTS,
     HostKeyProbe,
     enroll_unknown_host_keys,
+    split_host_port,
 )
 
 hostkeys_app = typer.Typer(help="Trust SSH host keys in EGIDA's store.")
@@ -60,8 +61,14 @@ def _describe(probe: HostKeyProbe) -> str:
 
 @hostkeys_app.command("add")
 def hostkeys_add(
-    target: Annotated[str, typer.Argument(help="USER@HOST, or HOST, of the new server.")],
-    port: int = 22,
+    target: Annotated[
+        str,
+        typer.Argument(help="USER@HOST[:PORT], or HOST[:PORT], of the new server."),
+    ],
+    port: Annotated[
+        int | None,
+        typer.Option(min=1, max=65535, help="SSH port: 22 unless the target gives one."),
+    ] = None,
     known_hosts: Annotated[
         Path, typer.Option(help="EGIDA's persistent host-key store.")
     ] = DEFAULT_KNOWN_HOSTS,
@@ -87,9 +94,15 @@ def hostkeys_add(
     No credentials are sent to the server. Exit code: 0 trusted (or already trusted),
     1 declined, 2 refused (changed or revoked key, wrong fingerprint, no terminal).
     """
-    host = target.rsplit("@", 1)[-1]
-    if not host:
-        raise typer.BadParameter("target must be USER@HOST or HOST")
+    try:
+        host, target_port = split_host_port(target.rpartition("@")[2])
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    if port is not None and target_port is not None and port != target_port:
+        raise typer.BadParameter(
+            f"the target names port {target_port} but --port is {port}; give only one"
+        )
+    port = port or target_port or 22
     if fingerprint is None and not _interactive():
         typer.echo(
             "error: confirming a host key needs an interactive terminal; "

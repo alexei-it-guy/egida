@@ -30,7 +30,7 @@ from egida.core.models import (
 )
 from egida.core.orchestrator import connect, run_audit
 from egida.execution.base import EnvironmentExecutor, Executor
-from egida.execution.ssh import DEFAULT_KNOWN_HOSTS
+from egida.execution.ssh import DEFAULT_KNOWN_HOSTS, split_host_port
 from egida.platform.detection import workstation_info
 from egida.platform.discovery import discover
 from egida.privileges.sudoers import privileged_commands, render_sudoers
@@ -66,6 +66,12 @@ KnownHostsOption = Annotated[
 ]
 TimeoutOption = Annotated[
     float, typer.Option(min=1, max=300, help="Connection timeout in seconds.")
+]
+PortOption = Annotated[
+    int | None,
+    typer.Option(
+        min=1, max=65535, help="SSH port: 22 unless USER@HOST:PORT or USER@[IPV6]:PORT gives one."
+    ),
 ]
 NoAgentOption = Annotated[
     bool, typer.Option("--no-agent", help="Do not use keys from the SSH agent.")
@@ -136,7 +142,7 @@ def audit_ssh(
     profile: str = "recommended",
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
     key: Path | None = None,
-    port: int = 22,
+    port: PortOption = None,
     output: str = "json",
     report: Path | None = None,
     modules: str | None = None,
@@ -304,20 +310,34 @@ def audit_inventory(
 
 
 def _ssh_target(
-    target: str, known_hosts: Path, key: Path | None, port: int, timeout: float
+    target: str, known_hosts: Path, key: Path | None, port: int | None, timeout: float
 ) -> AuditTarget:
-    if "@" not in target:
-        raise typer.BadParameter("target must use USER@HOST syntax")
-    user, host = target.split("@", 1)
+    user, host, target_port = _user_host_port(target)
+    if port is not None and target_port is not None and port != target_port:
+        raise typer.BadParameter(
+            f"the target names port {target_port} but --port is {port}; give only one"
+        )
     return AuditTarget(
         kind=TargetKind.SSH,
         host=host,
         user=user,
-        port=port,
+        port=port or target_port or 22,
         known_hosts=str(known_hosts),
         key_filename=str(key) if key else None,
         timeout=timeout,
     )
+
+
+def _user_host_port(target: str) -> tuple[str, str, int | None]:
+    """``USER@HOST``, ``USER@HOST:PORT``, ``USER@[IPV6]:PORT``; a bare IPv6 has no port."""
+    user, at, host_port = target.rpartition("@")
+    if not at or not user or not host_port:
+        raise typer.BadParameter("target must use USER@HOST[:PORT] syntax")
+    try:
+        host, port = split_host_port(host_port)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    return user, host, port
 
 
 async def _open(
@@ -480,7 +500,7 @@ def privileges_sudoers(
     ] = None,
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
     key: Path | None = None,
-    port: int = 22,
+    port: PortOption = None,
     timeout: TimeoutOption = 10.0,
     no_agent: NoAgentOption = False,
     proxy_jump: Annotated[
@@ -594,7 +614,7 @@ def apply_ssh(
     runs_dir: RunsDirOption = DEFAULT_RUNS_DIR,
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
     key: Path | None = None,
-    port: int = 22,
+    port: PortOption = None,
     timeout: TimeoutOption = 10.0,
     no_agent: NoAgentOption = False,
     non_interactive: NonInteractiveOption = False,
@@ -692,7 +712,7 @@ def apply_undo(
     yes: Annotated[bool, typer.Option("--yes", help="Undo without asking.")] = False,
     known_hosts: KnownHostsOption = DEFAULT_KNOWN_HOSTS,
     key: Path | None = None,
-    port: int = 22,
+    port: PortOption = None,
     timeout: TimeoutOption = 10.0,
     no_agent: NoAgentOption = False,
     non_interactive: NonInteractiveOption = False,
